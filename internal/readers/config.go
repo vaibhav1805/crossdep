@@ -172,6 +172,12 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch) 
 					Aliases: []model.Alias{{Alias: name, Service: s.Name, Origin: origin, Strength: model.StrengthStrong}}}
 			}
 		}
+		if ctxPath == "" && fact.Name == name {
+			if s := folderServiceFor(sc, name, str(mapGet(svc, "image"))); s != nil {
+				fact = model.ServiceFact{Name: s.Name, Kind: model.KindService, Origin: origin,
+					Aliases: []model.Alias{{Alias: name, Service: s.Name, Origin: origin, Strength: model.StrengthStrong}}}
+			}
+		}
 		if hn := str(mapGet(svc, "hostname")); hn != "" {
 			fact.Aliases = append(fact.Aliases, model.Alias{Alias: hn, Service: fact.Name, Origin: origin, Strength: model.StrengthStrong})
 		}
@@ -211,6 +217,42 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch) 
 			}
 		}
 	}
+}
+
+// folderServiceFor ties a compose service with no build context to a source
+// folder service: the image's repository name is the folder's name
+// (springcommunity/spring-petclinic-api-gateway), or exactly one folder name
+// ends in "-<compose name>" (spring-petclinic-api-gateway for api-gateway).
+func folderServiceFor(sc *scope.Scope, name, image string) *scope.Service {
+	if image != "" {
+		base := image
+		if i := strings.LastIndexByte(base, '/'); i >= 0 {
+			base = base[i+1:]
+		}
+		if i := strings.IndexAny(base, ":@"); i >= 0 {
+			base = base[:i]
+		}
+		for _, s := range sc.Services {
+			if resolve.Normalize(s.Name) == resolve.Normalize(base) && resolve.Normalize(s.Name) != resolve.Normalize(name) {
+				return s
+			}
+		}
+	}
+	var hit *scope.Service
+	suffix := "-" + resolve.Normalize(name)
+	for _, s := range sc.Services {
+		n := resolve.Normalize(s.Name)
+		if n == resolve.Normalize(name) {
+			return nil // the compose name is already a folder service
+		}
+		if strings.HasSuffix(n, suffix) {
+			if hit != nil {
+				return nil
+			}
+			hit = s
+		}
+	}
+	return hit
 }
 
 // imageKind recognises common infrastructure images so a compose "db" is a database.
@@ -261,6 +303,10 @@ func (Config) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 		}
 		base := filepath.Base(f.Abs)
 		isEnv := !scope.IsSecretFile(base) && (strings.Contains(strings.ToLower(base), ".env") || strings.HasSuffix(strings.ToLower(base), ".env.example"))
+		if base == "Dockerfile" || strings.HasPrefix(base, "Dockerfile.") || strings.HasSuffix(base, ".Dockerfile") {
+			readDockerfileEnv(sc, f, b)
+			continue
+		}
 		if !isEnv && !appConfig.MatchString(base) {
 			continue
 		}
@@ -302,4 +348,46 @@ func (Config) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 		}
 	}
 	return b, nil
+}
+
+var dockerEnv = regexp.MustCompile(`(?i)^\s*ENV\s+(.*)$`)
+var envPair = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|\S+)`)
+
+// readDockerfileEnv reads ENV defaults baked into an image (ENV CART_HOST=cart),
+// which name the services the container talks to when nothing overrides them.
+func readDockerfileEnv(sc *scope.Scope, f scope.File, b *model.Batch) {
+	owner := ownerName(sc, f)
+	if owner == "" {
+		return
+	}
+	data, err := sc.Read(f)
+	if err != nil {
+		return
+	}
+	lines := scope.Lines(data)
+	for i := 0; i < len(lines); i++ {
+		m := dockerEnv.FindStringSubmatch(lines[i])
+		if m == nil {
+			continue
+		}
+		start := i + 1
+		body := m[1]
+		for strings.HasSuffix(strings.TrimSpace(body), "\\") && i+1 < len(lines) {
+			body = strings.TrimSuffix(strings.TrimSpace(body), "\\") + " " + lines[i+1]
+			i++
+		}
+		pairs := envPair.FindAllStringSubmatch(body, -1)
+		if len(pairs) == 0 { // legacy form: ENV KEY value
+			if k, v, ok := strings.Cut(strings.TrimSpace(body), " "); ok {
+				pairs = [][]string{{"", k, strings.TrimSpace(v)}}
+			}
+		}
+		for _, p := range pairs {
+			for _, t := range resolve.AnalyzeValue(p[1], p[2]) {
+				b.Evidence = append(b.Evidence, model.Evidence{From: owner, To: t.Name, ToKind: t.ToKind, EdgeKind: t.EdgeKind,
+					Kind: model.Declared, Reader: "config:dockerfile", Source: relSource(f), Line: start, Commit: f.Root.Commit,
+					Confidence: confEnvExample, Detail: t.Detail + " (Dockerfile ENV default)"})
+			}
+		}
+	}
 }

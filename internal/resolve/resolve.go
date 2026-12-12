@@ -119,7 +119,7 @@ func AnalyzeValue(key, value string) []Target {
 	if IsSecretKey(key) {
 		return nil
 	}
-	value = strings.Trim(strings.TrimSpace(value), `"'`)
+	value = expandDefaults(strings.Trim(strings.TrimSpace(value), `"'`))
 	if value == "" || interpOnly.MatchString(value) || len(value) > 2048 {
 		return nil
 	}
@@ -153,6 +153,17 @@ func AnalyzeValue(key, value string) []Target {
 	return out
 }
 
+// placeholderDefault matches ${VAR:default} (Spring) and ${VAR:-default}
+// (shell, compose); the default is what runs when the variable is unset.
+var placeholderDefault = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_.]*:-?([^{}]*)\}`)
+
+func expandDefaults(v string) string {
+	if !strings.Contains(v, "${") {
+		return v
+	}
+	return placeholderDefault.ReplaceAllString(v, "$1")
+}
+
 // isTopicKey reports keys that name a topic or queue. "upstream" holds
 // "stream" but names an address.
 func isTopicKey(k string) bool {
@@ -171,7 +182,14 @@ func allHostPorts(v string) bool {
 	return len(parts) > 0
 }
 
+// localScheme matches values like forward:/fallback, classpath:/x, file:/x:
+// a scheme with one slash never names another host.
+var localScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:/([^/]|$)`)
+
 func analyzeAddress(key, v string) (Target, bool) {
+	if localScheme.MatchString(v) {
+		return Target{}, false
+	}
 	if strings.HasPrefix(v, "jdbc:") {
 		v = strings.TrimPrefix(v, "jdbc:")
 	}
@@ -187,7 +205,7 @@ func analyzeAddress(key, v string) (Target, bool) {
 				host = h
 			}
 		}
-		if IsLocalHost(host) || strings.ContainsAny(host, "${}") || !hostLike.MatchString(host) {
+		if IsLocalHost(host) || strings.ContainsAny(host, "${}") || !hostLike.MatchString(host) || isIP(host) {
 			return Target{}, false
 		}
 		kinds, ok := schemeKinds[strings.ToLower(u.Scheme)]
@@ -253,7 +271,14 @@ func HostCandidates(host string) []string {
 	for _, suf := range []string{".svc.cluster.local", ".svc"} {
 		if strings.HasSuffix(host, suf) {
 			base := strings.TrimSuffix(host, suf)
-			out = append(out, base, strings.Split(base, ".")[0])
+			bl := strings.Split(base, ".")
+			out = append(out, base, bl[0])
+			// StatefulSet pod DNS: nacos-0.nacos-headless.ns.svc.cluster.local
+			// names pod nacos-0 of headless service nacos-headless.
+			if len(bl) >= 3 {
+				svc := bl[1]
+				out = append(out, svc, strings.TrimSuffix(svc, "-headless"), podOrdinal.ReplaceAllString(bl[0], ""))
+			}
 			return dedupe(out)
 		}
 	}
@@ -263,6 +288,8 @@ func HostCandidates(host string) []string {
 	}
 	return dedupe(out)
 }
+
+var podOrdinal = regexp.MustCompile(`-\d+$`)
 
 func looksLikePublicTLD(s string) bool {
 	switch s {

@@ -1,0 +1,215 @@
+package readers
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/vaibhav1805/crossdep/internal/model"
+	"github.com/vaibhav1805/crossdep/internal/resolve"
+	"github.com/vaibhav1805/crossdep/internal/scope"
+)
+
+// CodeLiterals finds addresses of known services written as string literals
+// in a service's source: "http://ts-order-service:12031/...", "cart:7070",
+// getServiceUrl("ts-seat-service"). It does not parse code: it matches quoted
+// text against the names the other readers found, so it only links services
+// the scan already knows about. Evidence is inferred, because a literal can
+// sit in dead code or a comment.
+type CodeLiterals struct{}
+
+func (CodeLiterals) Name() string { return "code-literals" }
+
+const (
+	confLiteralURL  = 0.6  // scheme://name or name:port
+	confLiteralName = 0.45 // the bare quoted name of a service
+	maxLiteralFile  = 512 << 10
+	// the default of an address variable: getenv("CART_HOST", "cart")
+	confLiteralEnvDefault = 0.55
+)
+
+var codeExts = []string{".go", ".java", ".kt", ".scala", ".py", ".js", ".mjs", ".ts", ".tsx", ".cs", ".rb", ".php",
+	".rs", ".cpp", ".cc", ".c", ".h", ".hpp", ".ex", ".exs", ".erl", ".clj", ".swift", ".dart", ".lua"}
+
+// quoted string literals: "..." '...' `...`
+var quoted = regexp.MustCompile("\"([^\"\\\\\\n]{2,200})\"|'([^'\\\\\\n]{2,200})'|`([^`\\n]{2,200})`")
+
+var envAddrName = regexp.MustCompile(`[A-Z][A-Z0-9_]*_(HOST|HOSTNAME|ADDR|ADDRESS|URL|URI|ENDPOINT|SERVICE|SVC)\b`)
+
+var urlHost = regexp.MustCompile(`^(?i)([a-z][a-z0-9+.-]*)://([a-z0-9][a-z0-9._-]*)(?::(\d{1,5}))?(?:[/?#].*)?$`)
+var hostPort = regexp.MustCompile(`^(?i)([a-z][a-z0-9._-]*):(\d{2,5})(?:/.*)?$`)
+
+func isTestPath(rel string) bool {
+	l := "/" + strings.ToLower(rel)
+	return strings.Contains(l, "/test/") || strings.Contains(l, "/tests/") || strings.Contains(l, "/__tests__/") ||
+		strings.Contains(l, "_test.") || strings.Contains(l, ".test.") || strings.Contains(l, ".spec.") ||
+		strings.Contains(l, "/mock") || strings.Contains(l, "/testdata/") || strings.Contains(l, "/e2e/")
+}
+
+func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
+	b := &model.Batch{}
+	// Names worth matching: each service's name and its aliases. Short plain
+	// words ("cart", "ad") count only in URL or host:port form, where they
+	// cannot be an ordinary string.
+	names := map[string]string{} // normalized name -> service
+	for _, s := range sc.Services {
+		for _, n := range append([]string{s.Name}, s.Aliases...) {
+			k := resolve.Normalize(n)
+			if k == "" {
+				continue
+			}
+			if prev, ok := names[k]; ok && prev != s.Name {
+				names[k] = "" // two services share it: skip
+				continue
+			}
+			names[k] = s.Name
+		}
+	}
+	distinctive := func(n string) bool {
+		return len(n) >= 6 && strings.ContainsAny(n, "-_")
+	}
+	type key struct{ from, to, file string }
+	seen := map[key]bool{}
+	files, hits := 0, 0
+	for _, f := range sc.Files {
+		if ctx.Err() != nil {
+			return b, ctx.Err()
+		}
+		proxy := isProxyConf(f.Rel)
+		if (!proxy && !hasExt(f.Abs, codeExts...)) || isTestPath(f.Rel) {
+			continue
+		}
+		owner := sc.Owner(f.Abs)
+		if owner == nil {
+			continue
+		}
+		if proxy {
+			if data, err := sc.Read(f); err == nil {
+				b.Evidence = append(b.Evidence, proxyTargets(data, owner.Name, names, f)...)
+			}
+			continue
+		}
+		data, err := sc.Read(f)
+		if err != nil || len(data) > maxLiteralFile {
+			continue
+		}
+		files++
+		sn := bufio.NewScanner(bytes.NewReader(data))
+		sn.Buffer(make([]byte, 64<<10), 1<<20)
+		line := 0
+		for sn.Scan() {
+			line++
+			text := sn.Text()
+			if !strings.ContainsAny(text, "\"'`") {
+				continue
+			}
+			for _, m := range quoted.FindAllStringSubmatch(text, -1) {
+				lit := m[1] + m[2] + m[3]
+				to, edge, conf := "", model.EdgeNetwork, 0.0
+				if u := urlHost.FindStringSubmatch(lit); u != nil {
+					to, conf = u[2], confLiteralURL
+					switch strings.ToLower(u[1]) {
+					case "http", "https":
+						edge = model.EdgeHTTP
+					case "grpc", "dns":
+						edge = model.EdgeGRPC
+					}
+				} else if hp := hostPort.FindStringSubmatch(lit); hp != nil {
+					to, conf = hp[1], confLiteralURL
+				} else if distinctive(lit) {
+					to, conf = lit, confLiteralName
+				} else if envAddrName.MatchString(text) {
+					// getenv('CART_HOST', 'cart'), process.env.CART_HOST || 'cart'
+					to, conf = lit, confLiteralEnvDefault
+				} else {
+					continue
+				}
+				svc := names[resolve.Normalize(to)]
+				if svc == "" {
+					// a host like ts-order-service.default.svc.cluster.local
+					if i := strings.IndexByte(to, '.'); i > 0 {
+						svc = names[resolve.Normalize(to[:i])]
+					}
+				}
+				if svc == "" || svc == owner.Name {
+					continue
+				}
+				if conf == confLiteralEnvDefault && resolve.Normalize(lit) != resolve.Normalize(svc) {
+					continue
+				}
+				if conf == confLiteralName && !distinctive(to) {
+					continue
+				}
+				k := key{owner.Name, svc, f.Rel}
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+				hits++
+				b.Evidence = append(b.Evidence, model.Evidence{From: owner.Name, To: svc, ToKind: model.KindService, EdgeKind: edge,
+					Kind: model.Inferred, Reader: "code-literals", Source: relSource(f), Line: line, Commit: f.Root.Commit,
+					Confidence: conf, Detail: fmt.Sprintf("literal %q", trimLit(lit))})
+			}
+		}
+	}
+	sort.SliceStable(b.Evidence, func(i, j int) bool { return b.Evidence[i].Source < b.Evidence[j].Source })
+	b.Notes = append(b.Notes, fmt.Sprintf("code-literals: %d source files, %d service addresses found in string literals", files, hits))
+	return b, nil
+}
+
+// isProxyConf reports nginx/openresty style config: *.conf, *.conf.template,
+// nginx*.
+func isProxyConf(rel string) bool {
+	l := strings.ToLower(rel)
+	base := l[strings.LastIndexByte(l, '/')+1:]
+	return strings.HasSuffix(base, ".conf") || strings.HasSuffix(base, ".conf.template") || strings.HasPrefix(base, "nginx")
+}
+
+var proxyPass = regexp.MustCompile(`^\s*(proxy_pass|grpc_pass|fastcgi_pass|uwsgi_pass)\s+(?:[a-z]+://)?([A-Za-z0-9._-]+)(?::(\d+))?`)
+var upstreamServer = regexp.MustCompile(`^\s*server\s+([A-Za-z][A-Za-z0-9._-]*):(\d+)`)
+
+// proxyTargets reads proxy_pass and upstream server lines. A gateway's
+// routing table is deployment config, so it counts as declared.
+func proxyTargets(data []byte, owner string, names map[string]string, f scope.File) []model.Evidence {
+	var out []model.Evidence
+	seen := map[string]bool{}
+	for i, line := range strings.Split(string(data), "\n") {
+		host, edge := "", model.EdgeHTTP
+		if m := proxyPass.FindStringSubmatch(line); m != nil {
+			host = m[2]
+			if m[1] == "grpc_pass" {
+				edge = model.EdgeGRPC
+			}
+		} else if m := upstreamServer.FindStringSubmatch(line); m != nil {
+			host = m[1]
+		}
+		if host == "" {
+			continue
+		}
+		svc := names[resolve.Normalize(host)]
+		if svc == "" {
+			if j := strings.IndexByte(host, '.'); j > 0 {
+				svc = names[resolve.Normalize(host[:j])]
+			}
+		}
+		if svc == "" || svc == owner || seen[svc] {
+			continue
+		}
+		seen[svc] = true
+		out = append(out, model.Evidence{From: owner, To: svc, ToKind: model.KindService, EdgeKind: edge, Kind: model.Declared,
+			Reader: "proxy-config", Source: relSource(f), Line: i + 1, Commit: f.Root.Commit, Confidence: confCompose,
+			Detail: strings.TrimSpace(line)})
+	}
+	return out
+}
+
+func trimLit(s string) string {
+	if len(s) > 80 {
+		return s[:80] + "…"
+	}
+	return s
+}

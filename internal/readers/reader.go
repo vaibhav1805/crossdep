@@ -1,7 +1,8 @@
 // Package readers holds the small, pluggable sources of evidence. Each reader
 // reads files the scope lists (or a file the user names) and returns raw
-// facts; none of them parse program source code. Code facts come from
-// Graphify or code-review-graph output.
+// facts; none of them parse program source code. Code-literals only matches
+// quoted service addresses in source text; function-level code facts come
+// from Graphify or code-review-graph output.
 package readers
 
 import (
@@ -170,5 +171,5 @@ func decodeAll(b []byte) []*yaml.Node {
 
 // Default returns the readers that work on scanned files alone.
 func Default() []Reader {
-	return []Reader{Contracts{}, Kubernetes{}, Helm{}, Compose{}, Config{}}
+	return []Reader{Contracts{}, Kubernetes{}, Helm{}, Compose{}, Config{}, CodeLiterals{}}
 }

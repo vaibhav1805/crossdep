@@ -78,7 +78,8 @@ var skipDirs = map[string]bool{
 
 // genericDirs are folder names that say nothing about the service; the parent
 // folder names it instead (src/cartservice/src -> cartservice).
-var genericDirs = map[string]bool{"src": true, "app": true, "service": true, "server": true, "main": true, "cmd": true, "api": true, "source": true}
+var genericDirs = map[string]bool{"src": true, "app": true, "service": true, "server": true, "main": true, "cmd": true, "api": true, "source": true,
+	"html": true, "www": true, "public": true, "static": true}
 
 // testDirs never become services of their own, though their files are still read.
 var testDirs = map[string]bool{"test": true, "tests": true, "spec": true, "specs": true, "e2e": true, "__tests__": true, "testdata": true, "fixtures": true, "integration-tests": true,
