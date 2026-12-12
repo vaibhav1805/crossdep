@@ -84,8 +84,8 @@ with a hand-written truth file for each ([testdata/real/](testdata/real/)).
 | Repo | Edges found | Expected edges | Recall | Precision |
 |---|---:|---:|---:|---:|
 | [GoogleCloudPlatform/microservices-demo](https://github.com/GoogleCloudPlatform/microservices-demo) | 17 | 17 | 1.00 | 1.00 |
-| [open-telemetry/opentelemetry-demo](https://github.com/open-telemetry/opentelemetry-demo) | 71 | 33 | 1.00 | 1.00 |
-| [instana/robot-shop](https://github.com/instana/robot-shop) | 21 | 20 | 1.00 | 1.00 |
+| [open-telemetry/opentelemetry-demo](https://github.com/open-telemetry/opentelemetry-demo) | 70 | 33 | 1.00 | 1.00 |
+| [instana/robot-shop](https://github.com/instana/robot-shop) | 20 | 20 | 1.00 | 1.00 |
 | [spring-petclinic/spring-petclinic-microservices](https://github.com/spring-petclinic/spring-petclinic-microservices) | 18 | 16 | 1.00 | 1.00 |
 | [FudanSELab/train-ticket](https://github.com/FudanSELab/train-ticket) | 194 | 34 | 1.00 | 1.00 |
 

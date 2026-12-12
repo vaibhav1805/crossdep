@@ -98,8 +98,8 @@ At the pinned commits:
 | Repository | Edges found | Expected | Judged for precision | Recall | Precision |
 |---|---|---|---|---|---|
 | GoogleCloudPlatform/microservices-demo | 17 | 17 | 17 | 1.00 | 1.00 |
-| open-telemetry/opentelemetry-demo | 71 | 33 | 24 | 1.00 | 1.00 |
-| instana/robot-shop | 21 | 20 | 19 | 1.00 | 1.00 |
+| open-telemetry/opentelemetry-demo | 70 | 33 | 24 | 1.00 | 1.00 |
+| instana/robot-shop | 20 | 20 | 19 | 1.00 | 1.00 |
 | spring-petclinic/spring-petclinic-microservices | 18 | 16 | 16 | 1.00 | 1.00 |
 | FudanSELab/train-ticket | 194 | 34 | 34 | 1.00 | 1.00 |
 
@@ -145,7 +145,7 @@ Read these numbers with the following in mind.
   say the documented structure is the whole truth. Use `--observed` with a
   trace export to test that.
 - **Precision depends on which services are marked complete.** Only edges
-  from `complete` services are judged. In the OpenTelemetry demo 24 of 71
+  from `complete` services are judged. In the OpenTelemetry demo 24 of 70
   found edges are judged; in train-ticket 34 of 194. Unexpected edges from
   other services would not lower the score. The independent train-ticket
   check above is a partial answer for that repo.
