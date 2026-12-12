@@ -212,3 +212,39 @@ host = 'mailhog'
 		t.Errorf("notes: %v", b.Notes)
 	}
 }
+
+// A bucket URL names a bucket, not a host; its endpoint parameter names the
+// store. A constant in capitals is not a host name.
+func TestBucketsAndConstantsAreNotHosts(t *testing.T) {
+	sc := setup(t, map[string]string{
+		"docker-compose.yml": `services:
+  vroom:
+    image: acme/vroom
+    environment:
+      BUCKET_PROFILES: "s3://profiles?region=us-east-1&endpoint=http://seaweedfs:8333"
+      BUCKET_PLAIN: "gs://uploads"
+  seaweedfs:
+    image: chrislusf/seaweedfs
+`,
+		"self-hosted/Dockerfile": "FROM x\n",
+		"web/Dockerfile":         "FROM node\n",
+		"web/index.js":           "const mode = 'SELF_HOSTED';\nconst other = \"SELF-HOSTED\";\n",
+	})
+	wantLinks(t, links(t, Compose{}, sc), "vroom->seaweedfs[http]")
+	wantLinks(t, links(t, CodeLiterals{}, sc))
+}
+
+// Client stubs are looked for only in repos that have .proto files; the
+// result for those repos is unchanged.
+func TestGRPCStubsOnlyInReposWithProtos(t *testing.T) {
+	a := map[string]string{
+		"proto/shop.proto": "syntax = \"proto3\";\npackage shop;\nservice CartService { rpc Get(Req) returns (Res); }\n",
+		"cart/Dockerfile":  "FROM golang\n",
+		"cart/main.go":     "package main\nfunc main() { pb.RegisterCartServiceServer(s, &srv{}) }\n",
+		"web/Dockerfile":   "FROM golang\n",
+		"web/main.go":      "package main\nfunc main() { c := pb.NewCartServiceClient(conn); c.Get(ctx, r) }\n",
+		"README.md":        "x\n",
+	}
+	sc := setup(t, a)
+	wantLinks(t, links(t, GRPCStubs{}, sc), "web->cart[grpc]")
+}

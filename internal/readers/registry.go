@@ -84,6 +84,9 @@ func (RegistryEnums) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, e
 		lines := splitLines(data)
 		files = append(files, codeFile{f, lines})
 		for i, text := range lines {
+			if !strings.Contains(text, "enum") {
+				continue // the pattern needs the word; skipping the regexp keeps big repos fast
+			}
 			m := enumDecl.FindStringSubmatch(text)
 			if m == nil {
 				continue

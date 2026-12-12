@@ -105,8 +105,11 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 		}
 		namesFor[r] = m
 	}
+	// A bare name counts when it is long, hyphenated or underscored, and
+	// not written in capitals: "SELF_HOSTED" is a constant, not the host
+	// self-hosted.
 	distinctive := func(n string) bool {
-		return len(n) >= 6 && strings.ContainsAny(n, "-_")
+		return len(n) >= 6 && strings.ContainsAny(n, "-_") && n != strings.ToUpper(n)
 	}
 	type key struct{ from, to, file string }
 	seen := map[key]bool{}

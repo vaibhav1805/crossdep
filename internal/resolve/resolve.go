@@ -244,6 +244,10 @@ func allHostPorts(v string) bool {
 // a scheme with one slash never names another host.
 var localScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:/([^/]|$)`)
 
+// bucketSchemes are URL schemes whose host part is a bucket or container
+// name in an object store, not a network host.
+var bucketSchemes = map[string]bool{"s3": true, "s3a": true, "gs": true, "gcs": true, "az": true, "abfs": true, "abfss": true, "wasb": true, "wasbs": true, "oss": true}
+
 func analyzeAddress(key, v string) (Target, bool) {
 	if localScheme.MatchString(v) {
 		return Target{}, false
@@ -254,6 +258,16 @@ func analyzeAddress(key, v string) (Target, bool) {
 	if strings.Contains(v, "://") {
 		u, err := url.Parse(v)
 		if err != nil {
+			return Target{}, false
+		}
+		// s3://profiles?endpoint=http://seaweedfs:8333 names a bucket; the
+		// store it lives in is the endpoint, when one is given.
+		if bucketSchemes[strings.ToLower(u.Scheme)] {
+			for _, k := range []string{"endpoint", "endpoint_url", "s3_endpoint"} {
+				if ep := u.Query().Get(k); strings.Contains(ep, "://") {
+					return analyzeAddress(key, ep)
+				}
+			}
 			return Target{}, false
 		}
 		host := u.Hostname()
