@@ -76,8 +76,8 @@ case, so the reported numbers mean what they say.
 
 ### CI
 
-`.github/workflows/real-data.yml` runs on pushes to `main`, weekly and on
-demand. It:
+`.github/workflows/real-data.yml` runs on pull requests, pushes to `main`,
+weekly and on demand. It:
 
 1. clones the five repos at the pinned commits;
 2. installs Graphify and code-review-graph and builds a code graph in each

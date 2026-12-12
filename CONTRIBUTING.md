@@ -38,7 +38,7 @@ crossdep is pure Go (the SQLite driver is `modernc.org/sqlite`), so
   tested on small generated repos, and the CLI and MCP server end to end on
   `testdata/shop`. That fixture holds a planted `.env` and a Kubernetes Secret;
   tests check that neither ever reaches the database, so keep that guarantee.
-- **Real data**, on pushes to main and weekly: the
+- **Real data**, on pull requests, pushes to main and weekly: the
   [real-data workflow](.github/workflows/real-data.yml) clones five public
   multi-service repos at pinned commits and checks each truth file. To run it
   locally, clone those repos at the commits listed in the workflow, point

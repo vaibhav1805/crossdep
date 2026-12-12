@@ -8,6 +8,9 @@ name: real-data
 on:
   push:
     branches: [main]
+  # Main requires the "real" check, so pull requests run it too. The job
+  # uses no secrets and only reads, so it is safe on pull requests from forks.
+  pull_request:
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
