@@ -22,7 +22,8 @@ import (
 	"github.com/vaibhav1805/crossdep/internal/store"
 )
 
-const version = "0.1.0"
+// version is set at release time by GoReleaser (-ldflags "-X main.version=...").
+var version = "dev"
 
 const usage = `crossdep: cross-service dependency discovery
 

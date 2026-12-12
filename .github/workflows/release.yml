@@ -1,0 +1,51 @@
+name: release
+
+# On every push to main: test, then let semantic-release read the
+# Conventional Commits since the last tag. If they call for a release
+# (fix: patch, feat: minor, BREAKING CHANGE: major), it tags the commit and
+# writes a GitHub release with the changelog; GoReleaser then builds the
+# binaries and attaches them. Nothing is committed back to main.
+# Uses only the built-in GITHUB_TOKEN.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: test
+        run: go test -count=1 ./...
+      - name: semantic release
+        id: semrel
+        uses: go-semantic-release/action@v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          allow-initial-development-versions: true
+      - name: fetch the new tag
+        if: steps.semrel.outputs.version != ''
+        run: git fetch --tags --force
+      - name: build and upload binaries
+        if: steps.semrel.outputs.version != ''
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

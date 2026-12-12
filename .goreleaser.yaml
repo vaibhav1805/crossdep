@@ -1,0 +1,43 @@
+# Builds release binaries for the tag that semantic-release created and
+# uploads them to its GitHub release. The changelog comes from
+# semantic-release, so GoReleaser leaves the release notes alone.
+version: 2
+
+project_name: crossdep
+
+before:
+  hooks:
+    - go mod download
+
+builds:
+  - id: crossdep
+    main: ./cmd/crossdep
+    binary: crossdep
+    env:
+      - CGO_ENABLED=0 # the SQLite driver is pure Go
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+
+archives:
+  - id: crossdep
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  disable: true
+
+release:
+  mode: keep-existing
