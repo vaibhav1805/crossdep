@@ -5,7 +5,6 @@ digraph crossdep {
   "cart" [label="cart"];
   "catalogue" [label="catalogue"];
   "dispatch" [label="dispatch"];
-  "load" [label="load"];
   "load-gen" [label="load-gen"];
   "mongo" [label="mongo"];
   "mysql" [label="mysql"];
@@ -20,7 +19,6 @@ digraph crossdep {
   "cart" -> "redis" [label="depends", style=solid, penwidth=1.2];
   "catalogue" -> "mongo" [label="depends", style=solid, penwidth=1.2];
   "dispatch" -> "rabbitmq" [label="depends", style=solid, penwidth=1.2];
-  "load" -> "web" [label="http", style=solid, penwidth=1.2];
   "load-gen" -> "web" [label="http", style=solid, penwidth=1.2];
   "payment" -> "cart" [label="network", style=dashed, penwidth=1.2];
   "payment" -> "rabbitmq" [label="depends", style=solid, penwidth=1.2];

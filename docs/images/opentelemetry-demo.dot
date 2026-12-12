@@ -16,7 +16,6 @@ digraph crossdep {
   "fraud-detection" [label="fraud-detection"];
   "frontend" [label="frontend"];
   "frontend-proxy" [label="frontend-proxy"];
-  "frontendtests" [label="frontendtests"];
   "grafana" [label="grafana"];
   "image-provider" [label="image-provider"];
   "jaeger" [label="jaeger"];
@@ -82,7 +81,6 @@ digraph crossdep {
   "frontend-proxy" -> "load-generator" [label="depends", style=solid, penwidth=1.2];
   "frontend-proxy" -> "opamp-server" [label="depends", style=solid, penwidth=1.2];
   "frontend-proxy" -> "telemetry-docs" [label="depends", style=solid, penwidth=1.2];
-  "frontendtests" -> "frontend" [label="depends", style=solid, penwidth=1.2];
   "image-provider" -> "otel-collector" [label="depends", style=solid, penwidth=1.2];
   "load-generator" -> "agent" [label="depends,network", style=solid, penwidth=1.2];
   "load-generator" -> "flagd" [label="depends", style=solid, penwidth=1.2];
