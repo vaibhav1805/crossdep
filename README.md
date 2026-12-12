@@ -4,11 +4,14 @@
 
 **Find the dependencies between your services, with the evidence for every one.**
 
-[![CI](https://github.com/vaibhav1805/crossdep/actions/workflows/test.yml/badge.svg)](https://github.com/vaibhav1805/crossdep/actions/workflows/test.yml)
-[![Real data](https://github.com/vaibhav1805/crossdep/actions/workflows/real-data.yml/badge.svg)](https://github.com/vaibhav1805/crossdep/actions/workflows/real-data.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.26-00ADD8.svg)](go.mod)
-[![Release](https://img.shields.io/github/v/release/vaibhav1805/crossdep)](https://github.com/vaibhav1805/crossdep/releases)
+[![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20windows-555.svg)](#quickstart-60-seconds)
+[![MCP](https://img.shields.io/badge/MCP-8%20tools-7c3aed.svg)](docs/reference/mcp.md)
+[![Accuracy](https://img.shields.io/badge/precision%20on%205%20real%20repos-1.00-2ea44f.svg)](docs/accuracy.md)
+<!-- Live CI and release badges can't load while the repo is private; add them
+     back from actions/workflows/test.yml/badge.svg and shields.io/github/v/release
+     once it is public. -->
 
 </div>
 
@@ -91,51 +94,13 @@ precision is measured over edges from the services each truth file lists as comp
 which is why "edges found" can exceed "expected". Method and caveats:
 [docs/accuracy.md](docs/accuracy.md).
 
-This is `crossdep graph` on robot-shop, rendered by GitHub (static renders:
-[robot-shop](docs/images/robot-shop.svg), [microservices-demo](docs/images/microservices-demo.svg),
+This is `crossdep graph --format dot` on robot-shop, drawn with Graphviz
+(also: [microservices-demo](docs/images/microservices-demo.svg),
 [opentelemetry-demo](docs/images/opentelemetry-demo.svg)):
 
-```mermaid
-flowchart LR
-  n_cart["cart"]:::service
-  n_catalogue["catalogue"]:::service
-  n_dispatch["dispatch"]:::service
-  n_load["load"]:::service
-  n_load_gen["load-gen"]:::service
-  n_mongo["mongo"]:::service
-  n_mysql["mysql"]:::service
-  n_payment["payment"]:::service
-  n_rabbitmq{{"rabbitmq"}}:::broker
-  n_ratings["ratings"]:::service
-  n_redis[("redis")]:::cache
-  n_shipping["shipping"]:::service
-  n_user["user"]:::service
-  n_web["web"]:::service
-  n_cart -.->|network| n_catalogue
-  n_cart -->|depends| n_redis
-  n_catalogue -->|depends| n_mongo
-  n_dispatch -->|depends| n_rabbitmq
-  n_load -->|http| n_web
-  n_load_gen -->|http| n_web
-  n_payment -.->|network| n_cart
-  n_payment -->|depends| n_rabbitmq
-  n_payment -.->|network| n_user
-  n_ratings -.->|http| n_catalogue
-  n_ratings -->|depends| n_mysql
-  n_shipping -->|network| n_cart
-  n_shipping -->|database| n_mysql
-  n_user -->|depends| n_mongo
-  n_user -->|depends| n_redis
-  n_web -->|network| n_cart
-  n_web -->|depends,network| n_catalogue
-  n_web -->|depends,network| n_payment
-  n_web -->|network| n_ratings
-  n_web -->|depends,network| n_shipping
-  n_web -->|depends,network| n_user
-  classDef service fill:#e8f0fe,stroke:#3367d6,color:#1a1a1a
-  classDef cache fill:#fce8e6,stroke:#c5221f,color:#1a1a1a
-  classDef broker fill:#e6f4ea,stroke:#137333,color:#1a1a1a
-```
+<p align="center">
+  <img src="docs/images/robot-shop.svg" alt="robot-shop dependency graph: web calls cart, catalogue, payment, ratings, shipping and user; services use mongo, mysql, redis and rabbitmq" width="900">
+</p>
 
 ## Features
 
@@ -240,7 +205,8 @@ ignore globs; see [crossdep.example.yaml](crossdep.example.yaml).
 ## Development
 
 ```sh
-go vet ./... && go test ./...
+make check      # go test, go vet, gofmt and the docs check
+make diagrams   # redraw docs/images (needs Graphviz)
 ```
 
 - **Mock data** ([test.yml](.github/workflows/test.yml), every push and pull request,

@@ -97,3 +97,17 @@ jobs:
             ./crossdep services --db "$RUNNER_TEMP/$repo.db" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           done
+
+      - name: Pictures match the scans
+        # Rescans the clones and fails if a generated graph in docs/images
+        # would change. The redrawn pictures are uploaded either way.
+        run: |
+          sudo apt-get install -y -qq graphviz >/dev/null
+          make diagrams-check CLONES="$RUNNER_TEMP"
+
+      - name: Upload redrawn pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docs-images
+          path: docs/images

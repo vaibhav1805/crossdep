@@ -188,14 +188,20 @@ them, so `CALLER` and `CALLEE` are empty. Step 11 fills them in.
 
 ## 8. Draw the graph
 
-Mermaid is the default and renders on GitHub. `--service` keeps only the edges
-that touch the named services.
+The output is Mermaid by default, which github.com renders when you paste it into
+an issue or a Markdown file; `--format dot` writes Graphviz instead. `--service`
+keeps only the edges that touch the named services. Drawn, it looks like this:
 
 ```sh
 crossdep graph --service checkoutservice
 ```
 
-```mermaid
+![checkoutservice and the six services it calls over gRPC, with frontend calling it](images/checkout-services.svg)
+
+<details>
+<summary>The Mermaid text the command prints</summary>
+
+```text
 flowchart LR
   n_cartservice["cartservice"]:::service
   n_checkoutservice["checkoutservice"]:::service
@@ -214,6 +220,8 @@ flowchart LR
   n_frontend -->|grpc| n_checkoutservice
   classDef service fill:#e8f0fe,stroke:#3367d6,color:#1a1a1a
 ```
+
+</details>
 
 Arrow styles follow the strongest evidence on the edge: thick for observed,
 solid for declared, dotted for inferred or mentioned.

@@ -21,6 +21,9 @@ jobs:
           go-version-file: go.mod
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: docs
+        # No Mermaid blocks, no broken relative links, an .svg for every .dot.
+        run: make docs-check
       - name: vet
         run: go vet ./...
       - name: test

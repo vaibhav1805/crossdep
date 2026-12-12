@@ -1,0 +1,20 @@
+digraph crossdep {
+  graph [rankdir=LR, fontname="Helvetica", bgcolor="white", pad=0.3, nodesep=0.35, ranksep=0.8];
+  node [fontname="Helvetica", fontsize=11, style="filled,rounded", shape=box, color="#3367d6", fillcolor="#e8f0fe"];
+  edge [fontname="Helvetica", fontsize=9, color="#5f6368", fontcolor="#5f6368", arrowsize=0.7];
+  "cartservice" [label="cartservice"];
+  "checkoutservice" [label="checkoutservice"];
+  "currencyservice" [label="currencyservice"];
+  "emailservice" [label="emailservice"];
+  "frontend" [label="frontend"];
+  "paymentservice" [label="paymentservice"];
+  "productcatalogservice" [label="productcatalogservice"];
+  "shippingservice" [label="shippingservice"];
+  "checkoutservice" -> "cartservice" [label="grpc", style=solid, penwidth=1.2];
+  "checkoutservice" -> "currencyservice" [label="grpc", style=solid, penwidth=1.2];
+  "checkoutservice" -> "emailservice" [label="grpc", style=solid, penwidth=1.2];
+  "checkoutservice" -> "paymentservice" [label="grpc", style=solid, penwidth=1.2];
+  "checkoutservice" -> "productcatalogservice" [label="grpc", style=solid, penwidth=1.2];
+  "checkoutservice" -> "shippingservice" [label="grpc", style=solid, penwidth=1.2];
+  "frontend" -> "checkoutservice" [label="grpc", style=solid, penwidth=1.2];
+}

@@ -301,15 +301,7 @@ Flags mark edges where sources disagree or where identity is unsure.
 The model pass is optional and runs in three commands. Everything before it
 works without a model.
 
-```mermaid
-flowchart LR
-  repo[(scanned repo)] -->|crossdep docs| docs["structure docs<br/>one per service"]
-  docs -->|crossdep yaml| yaml["crossdeps.yaml<br/>claims"]
-  repo -->|rule readers| check["check: backed_by,<br/>model-only"]
-  check --> yaml
-  yaml -->|crossdep scan --docs| db[(crossdep.db)]
-  docs -->|ingest| db
-```
+![The model pass: crossdep docs writes structure docs from the scanned repo, crossdep yaml turns them into crossdeps.yaml claims that rule readers check, and crossdep scan --docs loads the claims and the docs into crossdep.db](images/model-pass.svg)
 
 **Stage 1: `crossdep docs ROOT... --out DIR`.** For each service, crossdep
 picks files up to a budget (150,000 bytes by default): README first, then

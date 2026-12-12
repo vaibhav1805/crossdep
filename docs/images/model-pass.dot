@@ -1,0 +1,18 @@
+digraph model_pass {
+  graph [rankdir=LR, fontname="Helvetica", bgcolor="white", pad=0.4, nodesep=0.35, ranksep=0.6];
+  node [fontname="Helvetica", fontsize=11, shape=box, style="filled,rounded", color="#3367d6", fillcolor="#e8f0fe"];
+  edge [fontname="Helvetica", fontsize=9, color="#5f6368", fontcolor="#5f6368", arrowsize=0.7];
+
+  repo  [label="scanned repo", shape=cylinder, style=filled, fillcolor="#f1f3f4", color="#5f6368"];
+  docs  [label="structure docs\none per service", fillcolor="#fef7e0", color="#b06000"];
+  yaml  [label="crossdeps.yaml\nclaims", fillcolor="#fef7e0", color="#b06000"];
+  check [label="check\nbacked_by · model-only", fillcolor="#e6f4ea", color="#137333"];
+  db    [label="crossdep.db", shape=cylinder, style=filled, fillcolor="#fef7e0", color="#b06000"];
+
+  repo -> docs  [label="crossdep docs"];
+  docs -> yaml  [label="crossdep yaml"];
+  repo -> check [label="rule readers"];
+  check -> yaml;
+  yaml -> db    [label="crossdep scan --docs"];
+  docs -> db    [label="ingest"];
+}

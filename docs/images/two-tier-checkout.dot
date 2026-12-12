@@ -1,0 +1,69 @@
+digraph crossdep {
+  graph [rankdir=LR, fontname="Helvetica", bgcolor="white", pad=0.3, nodesep=0.35, ranksep=0.8];
+  node [fontname="Helvetica", fontsize=11, style="filled,rounded", shape=box, color="#3367d6", fillcolor="#e8f0fe"];
+  edge [fontname="Helvetica", fontsize=9, color="#5f6368", fontcolor="#5f6368", arrowsize=0.7];
+  subgraph "cluster_cartservice" {
+    label="cartservice"; style="rounded,dashed"; color="#9aa0a6"; fontname="Helvetica"; fontsize=10;
+    "cartservice" [label="cartservice"];
+    "microservices-demo:src_cartservice_src_services_cartservice_cartservice_services_cartservice_getcart" [label="CartService.GetCart()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+    "microservices-demo:src_cartservice_src_services_cartservice_cartservice_services_cartservice_emptycart" [label="CartService.EmptyCart()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+  }
+  subgraph "cluster_checkoutservice" {
+    label="checkoutservice"; style="rounded,dashed"; color="#9aa0a6"; fontname="Helvetica"; fontsize=10;
+    "checkoutservice" [label="checkoutservice"];
+    "microservices-demo:checkoutservice_checkoutservice_getusercart" [label=".getUserCart()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+    "microservices-demo:checkoutservice_checkoutservice_emptyusercart" [label=".emptyUserCart()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+    "microservices-demo:checkoutservice_checkoutservice_placeorder" [label=".PlaceOrder()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+    "microservices-demo:checkoutservice_checkoutservice_convertcurrency" [label=".convertCurrency()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+    "microservices-demo:checkoutservice_checkoutservice_chargecard" [label=".chargeCard()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+    "microservices-demo:checkoutservice_checkoutservice_preporderitems" [label=".prepOrderItems()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+    "microservices-demo:checkoutservice_checkoutservice_quoteshipping" [label=".quoteShipping()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+  }
+  subgraph "cluster_currencyservice" {
+    label="currencyservice"; style="rounded,dashed"; color="#9aa0a6"; fontname="Helvetica"; fontsize=10;
+    "currencyservice" [label="currencyservice"];
+    "microservices-demo:src_currencyservice_server_convert" [label="convert()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+  }
+  subgraph "cluster_emailservice" {
+    label="emailservice"; style="rounded,dashed"; color="#9aa0a6"; fontname="Helvetica"; fontsize=10;
+    "emailservice" [label="emailservice"];
+    "microservices-demo:src_emailservice_email_server_emailservice_sendorderconfirmation" [label=".SendOrderConfirmation()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+  }
+  subgraph "cluster_frontend" {
+    label="frontend"; style="rounded,dashed"; color="#9aa0a6"; fontname="Helvetica"; fontsize=10;
+    "frontend" [label="frontend"];
+    "microservices-demo:frontend_frontendserver_placeorderhandler" [label=".placeOrderHandler()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+  }
+  subgraph "cluster_paymentservice" {
+    label="paymentservice"; style="rounded,dashed"; color="#9aa0a6"; fontname="Helvetica"; fontsize=10;
+    "paymentservice" [label="paymentservice"];
+    "ref:src/paymentservice/server.js:91" [label="PaymentService.Charge", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+  }
+  subgraph "cluster_productcatalogservice" {
+    label="productcatalogservice"; style="rounded,dashed"; color="#9aa0a6"; fontname="Helvetica"; fontsize=10;
+    "productcatalogservice" [label="productcatalogservice"];
+    "microservices-demo:productcatalogservice_productcatalog_getproduct" [label=".GetProduct()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+  }
+  subgraph "cluster_shippingservice" {
+    label="shippingservice"; style="rounded,dashed"; color="#9aa0a6"; fontname="Helvetica"; fontsize=10;
+    "shippingservice" [label="shippingservice"];
+    "microservices-demo:shippingservice_server_getquote" [label=".GetQuote()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+    "microservices-demo:shippingservice_server_shiporder" [label=".ShipOrder()", shape=note, style=filled, fillcolor=white, color="#9aa0a6", fontsize=9];
+  }
+  "checkoutservice" -> "cartservice" [label="grpc", style=solid, penwidth=1.2];
+  "checkoutservice" -> "currencyservice" [label="grpc", style=solid, penwidth=1.2];
+  "checkoutservice" -> "emailservice" [label="grpc", style=solid, penwidth=1.2];
+  "checkoutservice" -> "paymentservice" [label="grpc", style=solid, penwidth=1.2];
+  "checkoutservice" -> "productcatalogservice" [label="grpc", style=solid, penwidth=1.2];
+  "checkoutservice" -> "shippingservice" [label="grpc", style=solid, penwidth=1.2];
+  "frontend" -> "checkoutservice" [label="grpc", style=solid, penwidth=1.2];
+  "microservices-demo:checkoutservice_checkoutservice_getusercart" -> "microservices-demo:src_cartservice_src_services_cartservice_cartservice_services_cartservice_getcart" [style=dashed, color="#9aa0a6", constraint=false];
+  "microservices-demo:checkoutservice_checkoutservice_emptyusercart" -> "microservices-demo:src_cartservice_src_services_cartservice_cartservice_services_cartservice_emptycart" [style=dashed, color="#9aa0a6", constraint=false];
+  "microservices-demo:frontend_frontendserver_placeorderhandler" -> "microservices-demo:checkoutservice_checkoutservice_placeorder" [style=dashed, color="#9aa0a6", constraint=false];
+  "microservices-demo:checkoutservice_checkoutservice_convertcurrency" -> "microservices-demo:src_currencyservice_server_convert" [style=dashed, color="#9aa0a6", constraint=false];
+  "microservices-demo:checkoutservice_checkoutservice_placeorder" -> "microservices-demo:src_emailservice_email_server_emailservice_sendorderconfirmation" [style=dashed, color="#9aa0a6", constraint=false];
+  "microservices-demo:checkoutservice_checkoutservice_chargecard" -> "ref:src/paymentservice/server.js:91" [style=dashed, color="#9aa0a6", constraint=false];
+  "microservices-demo:checkoutservice_checkoutservice_preporderitems" -> "microservices-demo:productcatalogservice_productcatalog_getproduct" [style=dashed, color="#9aa0a6", constraint=false];
+  "microservices-demo:checkoutservice_checkoutservice_quoteshipping" -> "microservices-demo:shippingservice_server_getquote" [style=dashed, color="#9aa0a6", constraint=false];
+  "microservices-demo:checkoutservice_checkoutservice_placeorder" -> "microservices-demo:shippingservice_server_shiporder" [style=dashed, color="#9aa0a6", constraint=false];
+}
