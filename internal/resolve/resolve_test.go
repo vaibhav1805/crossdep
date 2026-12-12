@@ -153,3 +153,18 @@ func TestAnalyzeValueNotHosts(t *testing.T) {
 		}
 	}
 }
+
+// Spring, shell and compose defaults all expand, nested ones innermost first.
+func TestExpandDefaults(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://${TRAIN_SERVICE_HOST:ts-train-service}:${TRAIN_SERVICE_PORT:14567}": "http://ts-train-service:14567",
+		"${API_URL:-http://api:5001}":            "http://api:5001",
+		"${API_URL-http://api:5001}":             "http://api:5001",
+		"${A:-${B:-http://api:5001}}":            "http://api:5001",
+		"jdbc:mysql://${H:ts-travel-mysql}:3306": "jdbc:mysql://ts-travel-mysql:3306",
+	} {
+		if got := expandDefaults(in); got != want {
+			t.Errorf("expandDefaults(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

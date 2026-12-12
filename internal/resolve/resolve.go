@@ -213,9 +213,10 @@ func addressKey(key string, words map[string]bool) bool {
 	return false
 }
 
-// placeholderDefault matches ${VAR:default} (Spring) and ${VAR:-default}
-// (shell, compose); the default is what runs when the variable is unset.
-var placeholderDefault = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_.]*:?-([^{}]*)\}`)
+// placeholderDefault matches ${VAR:default} (Spring), ${VAR:-default} and
+// ${VAR-default} (shell, compose); the default is what runs when the
+// variable is unset.
+var placeholderDefault = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_.]*(?::-|:|-)([^{}]*)\}`)
 
 // expandDefaults replaces ${VAR:-default} and ${VAR-default} by the default,
 // innermost first (${A:-${B:-http://api:5001}}).
