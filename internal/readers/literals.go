@@ -1,8 +1,6 @@
 package readers
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"regexp"
@@ -74,6 +72,7 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 	}
 	type key struct{ from, to, file string }
 	seen := map[key]bool{}
+	var calls []addrCall
 	files, hits := 0, 0
 	for _, f := range sc.Files {
 		if ctx.Err() != nil {
@@ -98,12 +97,9 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 			continue
 		}
 		files++
-		sn := bufio.NewScanner(bytes.NewReader(data))
-		sn.Buffer(make([]byte, 64<<10), 1<<20)
-		line := 0
-		for sn.Scan() {
-			line++
-			text := sn.Text()
+		lines := splitLines(data)
+		for i, text := range lines {
+			line := i + 1
 			if !strings.ContainsAny(text, "\"'`") {
 				continue
 			}
@@ -144,6 +140,13 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 				if conf == confLiteralName && !distinctive(to) {
 					continue
 				}
+				if conf == confLiteralEnvDefault {
+					// CART = os.getenv('CART_HOST', 'cart'): the calls that use
+					// CART are the code behind this edge.
+					if v := assignedVar(text); v != "" {
+						calls = append(calls, varCalls(lines, i, v, owner.Name, svc, f)...)
+					}
+				}
 				k := key{owner.Name, svc, f.Rel}
 				if seen[k] {
 					continue
@@ -158,6 +161,11 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 	}
 	sort.SliceStable(b.Evidence, func(i, j int) bool { return b.Evidence[i].Source < b.Evidence[j].Source })
 	b.Notes = append(b.Notes, fmt.Sprintf("code-literals: %d source files, %d service addresses found in string literals", files, hits))
+	if len(calls) > 0 {
+		refs := linkCalls(ctx, sc, calls)
+		b.CodeRefs = append(b.CodeRefs, refs...)
+		b.Notes = append(b.Notes, fmt.Sprintf("code-literals: %d calls through address variables, %d code links", len(calls), len(refs)))
+	}
 	return b, nil
 }
 
