@@ -99,6 +99,14 @@ Compose `depends_on` on its own only orders startup, so it is not counted as a
 call (see `--start-order`). Method and caveats:
 [docs/accuracy.md](docs/accuracy.md).
 
+Env files are never opened by default, because `.env`, `backend.env` and the
+like usually hold secrets. Some projects commit them as plain configuration
+and keep their service addresses nowhere else. `crossdep scan --committed-env`
+reads an env file only when a compose `env_file` names it and git tracks it.
+Lines under secret-looking keys (password, token, key, secret and similar)
+are dropped whole and credentials in URLs are removed before anything is
+analysed; an untracked env file is still refused.
+
 This is `crossdep graph --format dot` on robot-shop, drawn with Graphviz
 (also: [microservices-demo](docs/images/microservices-demo.svg),
 [opentelemetry-demo](docs/images/opentelemetry-demo.svg)):

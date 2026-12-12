@@ -174,12 +174,28 @@ func TestCommittedEnvIsOptIn(t *testing.T) {
 	if got := allEdges(t, scanPaths(t, dir)); len(got) != 0 {
 		t.Errorf("env file read without the flag: %v", got)
 	}
+	// An env file git does not track is refused even with the flag.
+	loose := filepath.Join(t.TempDir(), "loose")
+	writeTree(t, loose, map[string]string{
+		"docker-compose.yml": "services:\n  api:\n    image: acme/api:1\n    env_file: backend.env\n  cache:\n    image: valkey/valkey:8\n",
+		"backend.env":        "CACHE_URL=redis://cache:6379/0\n",
+	})
+	var lout bytes.Buffer
+	ldb := filepath.Join(t.TempDir(), "l.db")
+	if err := run([]string{"scan", "--committed-env", "--db", ldb, loose}, &lout); err != nil {
+		t.Fatal(err)
+	}
+	scope.ReadCommittedEnv = false
+	if got := allEdges(t, ldb); len(got) != 0 {
+		t.Errorf("untracked env file was read: %v", got)
+	}
 	db := filepath.Join(t.TempDir(), "x.db")
 	var out bytes.Buffer
 	if err := run([]string{"scan", "--committed-env", "--db", db, dir}, &out); err != nil {
 		t.Fatal(err)
 	}
 	scope.ReadCommittedEnv = false
+	// CACHE_URL is read; the VAULT_TOKEN line is dropped whole, so no link to vault.
 	if got := strings.Join(allEdges(t, db), " "); got != "api->cache" {
 		t.Errorf("with the flag: %q", got)
 	}
