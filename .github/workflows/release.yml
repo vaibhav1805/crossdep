@@ -6,11 +6,19 @@ name: release
 # writes a GitHub release with the changelog; GoReleaser then builds the
 # binaries and attaches them. Nothing is committed back to main.
 # Uses only the built-in GITHUB_TOKEN.
+#
+# To rebuild the binaries of an existing release, run the workflow by hand
+# with its tag (e.g. v0.1.0); semantic-release is skipped then.
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to rebuild binaries for (leave empty for a normal release run)
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -26,6 +34,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          ref: ${{ inputs.tag || github.sha }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -33,15 +42,20 @@ jobs:
         run: go test -count=1 ./...
       - name: semantic release
         id: semrel
+        if: inputs.tag == ''
         uses: go-semantic-release/action@v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           allow-initial-development-versions: true
       - name: fetch the new tag
-        if: steps.semrel.outputs.version != ''
-        run: git fetch --tags --force
+        if: steps.semrel.outputs.version != '' || inputs.tag != ''
+        # semantic-release leaves its plugin cache and changelog in the
+        # checkout; GoReleaser refuses a dirty tree, so remove them.
+        run: |
+          rm -rf .semrel .generated-go-semantic-release-changelog.md
+          git fetch --tags --force
       - name: build and upload binaries
-        if: steps.semrel.outputs.version != ''
+        if: steps.semrel.outputs.version != '' || inputs.tag != ''
         uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser

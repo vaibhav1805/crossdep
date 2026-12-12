@@ -3,3 +3,5 @@
 *.db-shm
 *.db-wal
 /dist/
+.semrel/
+.generated-go-semantic-release-changelog.md
