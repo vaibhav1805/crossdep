@@ -168,11 +168,21 @@ type deployIndex struct {
 	mounts map[string][]string               // absolute host path -> compose services that mount it
 	named  map[string][]string               // host file -> compose services whose command names it
 	conf   map[string]bool                   // mounted host paths whose target is a config location (/etc/..., .../conf)
+	off    map[*scope.Root]map[string]bool   // compose services behind a profile that is not on by default
 }
 
 func newDeployIndex(ctx context.Context, sc *scope.Scope) *deployIndex {
 	ix := &deployIndex{names: map[*scope.Root]map[string]string{}, mounts: map[string][]string{}, named: map[string][]string{}, conf: map[string]bool{}}
 	docs, project := composeDocs(ctx, sc)
+	ix.off = map[*scope.Root]map[string]bool{}
+	for _, d := range docs {
+		for n := range inactiveServices(sc, d.f, d.n) {
+			if ix.off[d.f.Root] == nil {
+				ix.off[d.f.Root] = map[string]bool{}
+			}
+			ix.off[d.f.Root][n] = true
+		}
+	}
 	for _, r := range sc.Roots {
 		ix.names[r] = map[string]string{}
 		for n, k := range project[r] {
@@ -220,6 +230,51 @@ func newDeployIndex(ctx context.Context, sc *scope.Scope) *deployIndex {
 								ix.named[file] = append(ix.named[file], kv[0].Value)
 							}
 						}
+					}
+				}
+			}
+		}
+	}
+	// Dockerfile.frontend builds the image of the service "frontend" (or
+	// "acme-frontend"); the files it copies in are that service's files.
+	for _, f := range sc.Files {
+		base := filepath.Base(f.Abs)
+		x := ""
+		switch {
+		case strings.HasPrefix(base, "Dockerfile.") || strings.HasPrefix(base, "Dockerfile-"):
+			x = base[len("Dockerfile."):]
+		case strings.HasSuffix(base, ".Dockerfile"):
+			x = strings.TrimSuffix(base, ".Dockerfile")
+		}
+		if want := resolve.Normalize(x); want != "" {
+			owner := ""
+			for n := range ix.names[f.Root] {
+				nn := resolve.Normalize(n)
+				if nn == want || strings.HasSuffix(nn, want) && len(nn) > len(want) && owner == "" && sc.ServiceByName(f.Root, n) == nil {
+					if nn == want || owner == "" {
+						owner = n
+					}
+				}
+			}
+			if owner == "" {
+				continue
+			}
+			data, err := sc.Read(f)
+			if err != nil {
+				continue
+			}
+			for _, line := range strings.Split(string(data), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) < 3 || (fields[0] != "COPY" && fields[0] != "ADD") || strings.Contains(line, "--from=") {
+					continue
+				}
+				for _, src := range fields[1 : len(fields)-1] {
+					if strings.HasPrefix(src, "--") || strings.ContainsAny(src, "$*") {
+						continue
+					}
+					file := filepath.Clean(filepath.Join(filepath.Dir(f.Abs), src))
+					if !containsStr(ix.named[file], owner) {
+						ix.named[file] = append(ix.named[file], owner)
 					}
 				}
 			}

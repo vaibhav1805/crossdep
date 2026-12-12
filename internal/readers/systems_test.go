@@ -484,3 +484,57 @@ func TestConfigMapFromTheWorkloadsFolder(t *testing.T) {
 		}
 	}
 }
+
+// Penpot and Plane: the files a Dockerfile.<name> copies in belong to that
+// service, and its entrypoint script holds the address defaults; a
+// database loading the shared env file calls nothing; a vendor's site, a
+// package import and a name in a table of labels are not addresses.
+func TestEntrypointDefaultsAndNonAddresses(t *testing.T) {
+	sc := setup(t, map[string]string{
+		"docker/docker-compose.yaml": `services:
+  acme-frontend:
+    image: acme/frontend:1
+  acme-backend:
+    image: acme/backend:1
+    env_file: .env
+  acme-minio:
+    image: minio/minio
+    env_file: .env
+  acme-redis:
+    image: valkey/valkey:8
+`,
+		"docker/.env.example":        "REDIS_HOST=acme-redis\n",
+		"docker/Dockerfile.frontend": "FROM nginx\nCOPY ./files/entrypoint.sh /entrypoint.sh\n",
+		"docker/files/entrypoint.sh": "#!/bin/sh\nexport ACME_BACKEND_URI=${ACME_BACKEND_URI:-http://acme-backend:6060}\nexport WORKERS=${WORKERS:-4}\n",
+		"backend/Dockerfile":         "FROM clojure\n",
+		"backend/deps.edn":           "{}\n",
+		"backend/src/audit.js":       "const initiators = {\"acme-frontend\": \"app\"};\nconst site = \"https://backend.so/contact\";\nimport x from \"@acme/frontend\";\n",
+		"frontend/Dockerfile":        "FROM node\n",
+		"frontend/package.json":      "{}\n",
+	})
+	wantLinks(t, links(t, Config{}, sc), "frontend->acme-backend[http]")
+	wantLinks(t, links(t, Compose{}, sc), "backend->acme-redis[cache]")
+	if got := links(t, CodeLiterals{}, sc); len(got) != 0 {
+		t.Errorf("code literals: %v", got)
+	}
+}
+
+// NetBox: a worker made with a YAML merge key (<<: *base) inherits the
+// base's settings, and a file named after the base service is the file of
+// every service on its image.
+func TestMergeKeyInheritsEnvFile(t *testing.T) {
+	sc := setup(t, map[string]string{
+		"docker-compose.yml": `services:
+  netbox: &netbox
+    image: acme/netbox:1
+    env_file: env/netbox.env
+  netbox-worker:
+    <<: *netbox
+    command: [rqworker]
+  postgres:
+    image: postgres:16
+`,
+		"env/netbox.env.example": "DB_HOST=postgres\n",
+	})
+	wantLinks(t, links(t, Compose{}, sc), "netbox->postgres[database]", "netbox-worker->postgres[database]")
+}

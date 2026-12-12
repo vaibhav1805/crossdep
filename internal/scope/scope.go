@@ -379,7 +379,7 @@ var (
 
 func nameService(dir string, ms []string) (string, []string) {
 	name := filepath.Base(dir)
-	if genericDirs[strings.ToLower(name)] {
+	if genericDirs[strings.ToLower(name)] && !hasServiceSiblings(dir) {
 		if parent := filepath.Base(filepath.Dir(dir)); parent != "." && parent != string(filepath.Separator) {
 			name = parent
 		}
@@ -533,4 +533,72 @@ func gitHead(dir string) (string, bool) {
 	head := strings.TrimSpace(string(out))
 	st, err := exec.Command("git", "-C", dir, "status", "--porcelain", "--untracked-files=no").Output()
 	return head, err == nil && len(bytes.TrimSpace(st)) > 0
+}
+
+// ReadCommittedEnv, off by default, lets ReadEnvFile open an env file that
+// a compose env_file names and git tracks (backend.env, env/netbox.env).
+// Such a file is published with the repo, so it is configuration, not a
+// private secret; lines under secret-looking keys and URL credentials are
+// still dropped before anything is analysed.
+var ReadCommittedEnv bool
+
+// ReadEnvFile reads a file as Read does and, when ReadCommittedEnv is set,
+// also a secret-named env file that git tracks.
+func (s *Scope) ReadEnvFile(f File) ([]byte, error) {
+	if !IsSecretFile(f.Abs) {
+		return s.Read(f)
+	}
+	if !ReadCommittedEnv || f.Root == nil || !strings.HasSuffix(strings.ToLower(f.Abs), "env") {
+		return nil, errors.New("secret file refused")
+	}
+	rel, err := filepath.Rel(f.Root.Path, f.Abs)
+	if err != nil {
+		return nil, err
+	}
+	if exec.Command("git", "-C", f.Root.Path, "ls-files", "--error-unmatch", "--", rel).Run() != nil {
+		return nil, errors.New("secret file refused: not tracked by git")
+	}
+	data, err := readCapped(f.Abs)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, line := range strings.Split(string(data), "\n") {
+		k, _, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "export ")), "=")
+		if envSecretKey.MatchString(k) {
+			out = append(out, "") // keep line numbers
+			continue
+		}
+		out = append(out, urlCreds.ReplaceAllString(line, "://x@"))
+	}
+	return []byte(strings.Join(out, "\n")), nil
+}
+
+var (
+	envSecretKey = regexp.MustCompile(`(?i)(password|passwd|secret|token|private|credential|api_?key|access_?key|_key$|_salt$|pepper)`)
+	urlCreds     = regexp.MustCompile(`://[^/@\s]*@`)
+)
+
+// hasServiceSiblings reports that the folders beside dir are projects of
+// their own (apps/api next to apps/web and apps/live): the parent then
+// names a group, and "api" is the service's name.
+func hasServiceSiblings(dir string) bool {
+	parent := filepath.Dir(dir)
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return false
+	}
+	n := 0
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || filepath.Join(parent, e.Name()) == dir {
+			continue
+		}
+		for _, m := range []string{"Dockerfile", "package.json", "go.mod", "pyproject.toml", "pom.xml", "Cargo.toml", "build.gradle", "Gemfile"} {
+			if _, err := os.Stat(filepath.Join(parent, e.Name(), m)); err == nil {
+				n++
+				break
+			}
+		}
+	}
+	return n >= 2
 }

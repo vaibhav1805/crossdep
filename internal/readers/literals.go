@@ -60,7 +60,7 @@ func isTestPath(rel string) bool {
 	}
 	return strings.Contains(l, "/test/") || strings.Contains(l, "/tests/") || strings.Contains(l, "/__tests__/") ||
 		strings.Contains(l, "_test.") || strings.Contains(l, ".test.") || strings.Contains(l, ".spec.") ||
-		strings.Contains(l, "/mock") || strings.Contains(l, "/testdata/") || strings.Contains(l, "/e2e/")
+		strings.Contains(l, "/mock") || strings.Contains(l, "/playwright.config.") || strings.Contains(l, "/cypress.config.") || strings.Contains(l, "/testdata/") || strings.Contains(l, "/e2e/")
 }
 
 func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
@@ -72,6 +72,7 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 	// A name means the service of the same repo first: robot-shop's "user"
 	// in robot-shop code, sock-shop's in sock-shop code.
 	global := map[string]string{} // normalized name -> service ("" when shared)
+	written := map[string]bool{}  // names as written, lower case
 	local := map[*scope.Root]map[string]string{}
 	add := func(m map[string]string, k, svc string) {
 		if prev, ok := m[k]; ok && prev != svc {
@@ -89,6 +90,7 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 			if k == "" {
 				continue
 			}
+			written[strings.ToLower(n)] = true
 			add(global, k, s.Name)
 			add(local[s.Root], k, s.Name)
 		}
@@ -97,7 +99,7 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 	for r, m := range ix.names {
 		deployOnly[r] = map[string]string{}
 		for n := range m {
-			if k := resolve.Normalize(n); local[r][k] == "" && global[k] == "" {
+			if k := resolve.Normalize(n); local[r][k] == "" && global[k] == "" && !ix.off[r][k] {
 				deployOnly[r][k] = n
 			}
 		}
@@ -119,7 +121,7 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 	// not written in capitals: "SELF_HOSTED" is a constant, not the host
 	// self-hosted.
 	distinctive := func(n string) bool {
-		return len(n) >= 6 && strings.ContainsAny(n, "-_") && n != strings.ToUpper(n) && !strings.HasPrefix(n, "@") // "@acme/dev-proxy" is a package import
+		return len(n) >= 6 && strings.ContainsAny(n, "-_") && n != strings.ToUpper(n) && !strings.HasPrefix(n, "@") && !strings.HasPrefix(n, "-") // "@acme/dev-proxy" is a package import, "--python" a flag
 	}
 	type key struct{ from, to, file string }
 	seen := map[key]bool{}
@@ -168,6 +170,9 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 			}
 			for _, m := range quoted.FindAllStringSubmatch(text, -1) {
 				lit := m[1] + m[2] + m[3]
+				if strings.HasPrefix(lit, "@") {
+					continue // "@plane/constants" is a package import
+				}
 				to, edge, conf := "", model.EdgeNetwork, 0.0
 				if u := urlHost.FindStringSubmatch(lit); u != nil {
 					to, conf = u[2], confLiteralURL
@@ -209,6 +214,14 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 					continue
 				}
 				if conf == confLiteralName && !distinctive(to) {
+					continue
+				}
+				// A bare word is a service only as the service is written:
+				// "dify_agent" is a node type, not the folder dify-agent.
+				if conf == confLiteralName && !written[strings.ToLower(to)] {
+					continue
+				}
+				if conf == confLiteralName && !addressContext.MatchString(text) {
 					continue
 				}
 				if conf == confLiteralEnvDefault {
@@ -302,6 +315,9 @@ func hostService(names map[string]string, host string) string {
 	if strings.Contains(host, ".") && strings.Contains(host, "_") {
 		return "" // python.init_env is an identifier, not a host
 	}
+	if i := strings.LastIndexByte(host, '.'); i > 0 && publicTLD[strings.ToLower(host[i+1:])] {
+		return "" // plane.so is the vendor's site, not the service "plane"
+	}
 	for _, c := range resolve.HostCandidates(host) {
 		if svc := names[resolve.Normalize(c)]; svc != "" {
 			return svc
@@ -309,3 +325,12 @@ func hostService(names map[string]string, host string) string {
 	}
 	return ""
 }
+
+var publicTLD = map[string]bool{"com": true, "org": true, "net": true, "io": true, "dev": true, "so": true, "app": true, "ai": true, "co": true,
+	"cloud": true, "sh": true, "tech": true, "xyz": true, "me": true, "us": true, "uk": true, "de": true, "fr": true, "eu": true, "info": true,
+	"in": true, "jp": true, "cn": true, "ru": true, "br": true, "au": true, "ca": true, "ch": true, "nl": true, "gg": true, "tv": true, "edu": true, "gov": true}
+
+// addressContext is what a line must also hold for a bare service name on
+// it to be an address: a word that says host, url, endpoint and the like,
+// or a call that connects. A name in a table of labels is not one.
+var addressContext = regexp.MustCompile(`(?i)(host|url|uri|addr|endpoint|upstream|server|service|target|dial|connect|client|grpc|http|fetch|request|proxy|broker|dns)`)

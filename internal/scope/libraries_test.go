@@ -2,6 +2,7 @@ package scope
 
 import (
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -92,5 +93,26 @@ func TestServiceWithPackagesInside(t *testing.T) {
 	}
 	if strings.Join(got, ",") != "api,web" {
 		t.Errorf("services: %v (not services: %v)", got, sc.NotServices)
+	}
+}
+
+// apps/api beside apps/web and apps/live is "api"; a lone api folder is
+// named after its parent.
+func TestGenericFolderNameWithSiblings(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"apps/api", "apps/web", "apps/live", "billing/api"} {
+		write(t, filepath.Join(root, d, "Dockerfile"), "FROM x\n")
+	}
+	sc, err := New([]string{root}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range sc.Services {
+		got = append(got, s.Name)
+	}
+	sort.Strings(got)
+	if strings.Join(got, ",") != "api,billing,live,web" {
+		t.Errorf("services: %v", got)
 	}
 }

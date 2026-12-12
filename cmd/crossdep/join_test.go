@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"github.com/vaibhav1805/crossdep/internal/scope"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -152,5 +155,36 @@ func TestSharedImageJoinsOnceAndKeepsWorkersApart(t *testing.T) {
 	}
 	if strings.Contains(got, " pdf->db ") || strings.Contains(got, "lago/api->") {
 		t.Errorf("services merged or left unjoined:%s", got)
+	}
+}
+
+// An env file that git tracks is read only with --committed-env, and never
+// its secret-looking keys.
+func TestCommittedEnvIsOptIn(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "platform")
+	writeTree(t, dir, map[string]string{
+		"docker-compose.yml": "services:\n  api:\n    image: acme/api:1\n    env_file: backend.env\n  cache:\n    image: valkey/valkey:8\n  vault:\n    image: acme/vault:1\n",
+		"backend.env":        "CACHE_URL=redis://user:hunter2@cache:6379/0\nVAULT_TOKEN=http://vault:8200\n",
+	})
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "x"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Skipf("git: %v %s", err, out)
+		}
+	}
+	if got := allEdges(t, scanPaths(t, dir)); len(got) != 0 {
+		t.Errorf("env file read without the flag: %v", got)
+	}
+	db := filepath.Join(t.TempDir(), "x.db")
+	var out bytes.Buffer
+	if err := run([]string{"scan", "--committed-env", "--db", db, dir}, &out); err != nil {
+		t.Fatal(err)
+	}
+	scope.ReadCommittedEnv = false
+	if got := strings.Join(allEdges(t, db), " "); got != "api->cache" {
+		t.Errorf("with the flag: %q", got)
+	}
+	data, _ := os.ReadFile(db)
+	if bytes.Contains(data, []byte("hunter2")) {
+		t.Errorf("a credential reached the database")
 	}
 }

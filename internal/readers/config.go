@@ -197,12 +197,14 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch, 
 	// Names of this file's own services: a default found in code counts
 	// only when it names one of them.
 	local := map[string]string{}
+	imageOf := map[string]string{}
 	proxyName := ""
 	for _, kv := range mapPairs(mapGet(doc, "services")) {
 		if off[resolve.Normalize(kv[0].Value)] {
 			continue
 		}
 		local[kv[0].Value] = kv[0].Value
+		imageOf[resolve.Normalize(kv[0].Value)] = str(mapGet(kv[1], "image"))
 		for _, k := range []string{"hostname", "container_name"} {
 			if v := str(mapGet(kv[1], k)); v != "" && !strings.ContainsAny(v, "${}") {
 				local[v] = kv[0].Value
@@ -381,7 +383,12 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch, 
 		// but the committed defaults next to it (api.env -> api.defaults,
 		// api.env.example) say which addresses the service is given.
 		for _, ef := range envFileDefaults(sc, f, svc) {
-			data, err := sc.Read(ef)
+			// A database handed the project's shared env file reads its
+			// own settings from it; it does not call the others.
+			if fact.Kind != model.KindService || storeImage(str(mapGet(svc, "image"))) || strings.HasSuffix(resolve.Normalize(name), "minio") {
+				break
+			}
+			data, err := sc.ReadEnvFile(ef)
 			if err != nil {
 				continue
 			}
@@ -391,7 +398,13 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch, 
 			documented := strings.HasSuffix(ef.Rel, ".defaults")
 			// api-worker.defaults is the file of api and worker; another
 			// service that also loads it is not given those addresses to use.
-			if owners := fileOwners(ef.Rel, project); len(owners) > 0 && !owners[resolve.Normalize(name)] {
+			sameImage := false
+			for o := range fileOwners(ef.Rel, project) {
+				// netbox.env is also the file of netbox-worker, which runs
+				// the netbox image under another command.
+				sameImage = sameImage || (imageOf[o] != "" && imageOf[o] == str(mapGet(svc, "image")) && strings.HasPrefix(resolve.Normalize(name), o))
+			}
+			if owners := fileOwners(ef.Rel, project); len(owners) > 0 && !owners[resolve.Normalize(name)] && !sameImage {
 				continue
 			}
 			for i, l := range strings.Split(string(data), "\n") {
@@ -461,6 +474,13 @@ func envFileDefaults(sc *scope.Scope, f scope.File, svc *yaml.Node) []scope.File
 			if ef, ok := files[c]; ok && !seen[c] && !scope.IsSecretFile(c) {
 				seen[c] = true
 				out = append(out, ef)
+			}
+			// The env file itself, only on request and only when committed.
+			if c == abs && scope.ReadCommittedEnv && scope.IsSecretFile(c) && !seen[c] {
+				if st, err := os.Stat(c); err == nil && !st.IsDir() {
+					seen[c] = true
+					out = append(out, scope.File{Abs: c, Rel: strings.TrimPrefix(strings.TrimPrefix(c, f.Root.Path), string(filepath.Separator)), Root: f.Root})
+				}
 			}
 		}
 	}
@@ -822,6 +842,9 @@ func (Config) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 			continue
 		}
 		lb := strings.ToLower(base)
+		if strings.HasSuffix(f.Rel, ".sh") && len(ix.named[f.Abs]) > 0 {
+			readShellDefaults(sc, ix, f, b)
+		}
 		if envDefaultFile(f.Rel) {
 			readEnvDefaults(sc, ix, f, b)
 		}
@@ -1493,6 +1516,41 @@ func applyExtends(doc *yaml.Node) {
 	svcs := map[string]*yaml.Node{}
 	for _, kv := range mapPairs(mapGet(doc, "services")) {
 		svcs[kv[0].Value] = kv[1]
+		// <<: *base copies the keys the service does not set itself.
+		svc := kv[1]
+		if svc.Kind != yaml.MappingNode {
+			continue
+		}
+		for i := 0; i+1 < len(svc.Content); i += 2 {
+			if svc.Content[i].Value != "<<" {
+				continue
+			}
+			bases := []*yaml.Node{svc.Content[i+1]}
+			if svc.Content[i+1].Kind == yaml.SequenceNode {
+				bases = svc.Content[i+1].Content
+			}
+			for _, base := range bases {
+				if base.Kind == yaml.AliasNode {
+					base = base.Alias
+				}
+				if base == nil || base.Kind != yaml.MappingNode {
+					continue
+				}
+				for j := 0; j+1 < len(base.Content); j += 2 {
+					k := base.Content[j].Value
+					if k == "<<" {
+						continue
+					}
+					has := false
+					for x := 0; x+1 < len(svc.Content); x += 2 {
+						has = has || svc.Content[x].Value == k
+					}
+					if !has {
+						svc.Content = append(svc.Content, base.Content[j], base.Content[j+1])
+					}
+				}
+			}
+		}
 	}
 	done := map[string]bool{}
 	var apply func(name string, depth int)
@@ -1537,4 +1595,46 @@ func applyExtends(doc *yaml.Node) {
 	for name := range svcs {
 		apply(name, 0)
 	}
+}
+
+// readShellDefaults reads the defaults an image's entrypoint script gives
+// its address variables: export BACKEND_URI=${BACKEND_URI:-http://backend:6060}.
+var shellDefault = regexp.MustCompile(`^\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)=\$\{([A-Z_][A-Z0-9_]*):?-([^}]+)\}\s*$`)
+
+func readShellDefaults(sc *scope.Scope, ix *deployIndex, f scope.File, b *model.Batch) {
+	data, err := sc.Read(f)
+	if err != nil {
+		return
+	}
+	seen := map[string]bool{}
+	for i, l := range strings.Split(string(data), "\n") {
+		m := shellDefault.FindStringSubmatch(l)
+		if m == nil || m[1] != m[2] {
+			continue
+		}
+		for _, t := range resolve.AnalyzeValue(m[1], strings.Trim(m[3], `"'`)) {
+			for _, owner := range ix.named[f.Abs] {
+				if seen[owner+t.Name] || resolve.Normalize(owner) == resolve.Normalize(t.Name) {
+					continue
+				}
+				seen[owner+t.Name] = true
+				b.Evidence = append(b.Evidence, model.Evidence{From: owner, To: t.Name, ToKind: t.ToKind, EdgeKind: t.EdgeKind, Kind: model.Declared,
+					Reader: "config", Source: relSource(f), Line: i + 1, Commit: f.Root.Commit, Confidence: confAppConfig,
+					Detail: "default of env " + m[1] + " in the image's entrypoint script"})
+			}
+		}
+	}
+}
+
+// storeImage reports an object store image: it holds data and calls nothing.
+func storeImage(img string) bool {
+	if i := strings.LastIndex(img, "/"); i >= 0 {
+		img = img[i+1:]
+	}
+	img, _, _ = strings.Cut(img, ":")
+	switch strings.ToLower(img) {
+	case "minio", "seaweedfs", "rustfs", "azurite":
+		return true
+	}
+	return false
 }
