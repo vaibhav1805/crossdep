@@ -4,14 +4,14 @@
 
 **Find the dependencies between your services, with the evidence for every one.**
 
+[![CI](https://github.com/vaibhav1805/crossdep/actions/workflows/test.yml/badge.svg)](https://github.com/vaibhav1805/crossdep/actions/workflows/test.yml)
+[![Real data](https://github.com/vaibhav1805/crossdep/actions/workflows/real-data.yml/badge.svg)](https://github.com/vaibhav1805/crossdep/actions/workflows/real-data.yml)
+[![Release](https://img.shields.io/github/v/release/vaibhav1805/crossdep)](https://github.com/vaibhav1805/crossdep/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.26-00ADD8.svg)](go.mod)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20windows-555.svg)](#quickstart-60-seconds)
 [![MCP](https://img.shields.io/badge/MCP-8%20tools-7c3aed.svg)](docs/reference/mcp.md)
 [![Accuracy](https://img.shields.io/badge/precision%20on%205%20real%20repos-1.00-2ea44f.svg)](docs/accuracy.md)
-<!-- Live CI and release badges can't load while the repo is private; add them
-     back from actions/workflows/test.yml/badge.svg and shields.io/github/v/release
-     once it is public. -->
 
 </div>
 
