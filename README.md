@@ -131,12 +131,6 @@ claude mcp add crossdep -- /path/to/crossdep mcp --db /path/to/crossdep.db
   or keys are ignored, and credentials in URLs are stripped before anything is
   stored. The scan prints how many secret-looking files it skipped.
 
-## Relation to semanticmesh
-
-crossdep keeps semanticmesh's good ideas (evidence with confidence and
-provenance, service aliases, SQLite, MCP) and drops its source parsers in favour
-of existing code graphs. It shares no code with it.
-
 ## Development
 
 ```sh
