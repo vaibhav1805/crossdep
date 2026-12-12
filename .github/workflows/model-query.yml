@@ -1,0 +1,145 @@
+name: model-query
+
+# Runs the optional model pass on a real repo through OpenRouter, then asks a
+# question in plain words. It writes the structure docs with a model, loads
+# them with embeddings for search by meaning, and answers with find plus the
+# dependency queries.
+#
+# Manual only. The key is read from the repository secret OPENROUTER_API_KEY,
+# which GitHub never passes to workflows started from forks, and this file has
+# no pull_request trigger. Each run spends OpenRouter credit.
+
+on:
+  workflow_dispatch:
+    inputs:
+      question:
+        description: Question to ask
+        default: how are payments handled?
+      model:
+        description: OpenRouter model for the structure docs
+        default: ~anthropic/claude-sonnet-latest
+      embed_model:
+        description: OpenRouter embedding model
+        default: openai/text-embedding-3-small
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-query
+  cancel-in-progress: false
+
+env:
+  ROBOT_SHOP_SHA: 55292e2199f2fb00a165b1f7d3045fe7f8922038
+
+jobs:
+  query:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Check the key is set
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::error::Add an OPENROUTER_API_KEY repository secret first (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+      - name: Build crossdep
+        run: go build -o "$RUNNER_TEMP/crossdep" ./cmd/crossdep
+
+      - name: Clone robot-shop at a pinned commit
+        run: |
+          git init -q "$RUNNER_TEMP/robot-shop"
+          git -C "$RUNNER_TEMP/robot-shop" remote add origin https://github.com/instana/robot-shop
+          git -C "$RUNNER_TEMP/robot-shop" fetch -q --depth 1 origin "$ROBOT_SHOP_SHA"
+          git -C "$RUNNER_TEMP/robot-shop" checkout -q FETCH_HEAD
+
+      - name: Build the code graph
+        run: |
+          python -m pip install --quiet graphifyy
+          (cd "$RUNNER_TEMP/robot-shop" && timeout 600 graphify update . --no-cluster) || echo "::warning::graphify failed"
+
+      - name: Model pass, scan and query
+        env:
+          # The model pass goes through OpenRouter's Anthropic-compatible API.
+          CROSSDEP_LLM: anthropic
+          ANTHROPIC_BASE_URL: https://openrouter.ai/api
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENROUTER_API_KEY }}
+          ANTHROPIC_API_KEY: ""
+          CROSSDEP_MODEL: ${{ inputs.model }}
+          # Embeddings for search by meaning, from OpenRouter's /embeddings.
+          CROSSDEP_EMBED_URL: https://openrouter.ai/api/v1/embeddings
+          CROSSDEP_EMBED_MODEL: ${{ inputs.embed_model }}
+          CROSSDEP_EMBED_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          QUESTION: ${{ inputs.question }}
+        run: |
+          set -o pipefail
+          cd "$RUNNER_TEMP"
+          CD="$RUNNER_TEMP/crossdep"
+          G=robot-shop/graphify-out/graph.json
+          GF=""; [ -f "$G" ] && GF="--graphify $G"
+          out=query-output.md
+          {
+            echo "# \"$QUESTION\" on robot-shop"
+            echo
+            echo "Model: \`$CROSSDEP_MODEL\` through OpenRouter. Embeddings: \`$CROSSDEP_EMBED_MODEL\`."
+            echo
+            echo '## Stage 1: structure docs (model)'
+            echo '```'
+            $CD docs robot-shop --out docs $GF --parallel 3 2>&1
+            echo '```'
+            echo '## Stage 2: crossdeps.yaml, checked against the readers'
+            echo '```'
+            $CD yaml docs --check robot-shop 2>&1
+            echo '```'
+            echo '## Scan with the docs loaded'
+            echo '```'
+            $CD scan robot-shop --docs docs $GF --db rs.db 2>&1
+            echo '```'
+            echo "## find (by meaning)"
+            echo '```'
+            $CD find "$QUESTION" --mode semantic --db rs.db 2>&1
+            echo '```'
+            echo "## find (hybrid)"
+            echo '```'
+            $CD find "$QUESTION" --db rs.db 2>&1
+            echo '```'
+          } | tee "$out"
+          top=$($CD find "$QUESTION" --mode semantic --db rs.db --json | jq -r '.services[0].service // empty')
+          if [ -z "$top" ]; then echo "::error::find returned no service"; exit 1; fi
+          {
+            echo "## Dependencies of $top"
+            echo '```'
+            $CD deps "$top" --db rs.db 2>&1
+            echo
+            $CD dependents "$top" --db rs.db 2>&1
+            echo '```'
+            echo "## Code behind $top's edges"
+            echo '```'
+            for to in $($CD deps "$top" --db rs.db --json | jq -r '.[]?.node // empty' 2>/dev/null); do
+              $CD edge "$top" "$to" --code --db rs.db 2>&1 || true
+              echo
+            done
+            echo '```'
+          } | tee -a "$out"
+          cat "$out" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the docs and the answer
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-query
+          path: |
+            ${{ runner.temp }}/docs
+            ${{ runner.temp }}/query-output.md
+          if-no-files-found: ignore
