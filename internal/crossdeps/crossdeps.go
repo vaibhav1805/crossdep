@@ -216,11 +216,11 @@ func fromDoc(d *servicedoc.Doc, docRel string) Service {
 			Evidence: c.Evidence, Code: c.Code})
 	}
 	for _, t := range d.Publishes {
-		s.Dependencies = append(s.Dependencies, Dependency{To: t.Topic, Kind: KindPublish, Origin: OriginModel, Purpose: t.Purpose,
+		s.Dependencies = append(s.Dependencies, Dependency{To: TopicKey(t.Topic), Kind: KindPublish, Origin: OriginModel, Purpose: t.Purpose,
 			Via: Via{Broker: t.Broker, Name: t.Topic}, Evidence: t.Evidence, Code: t.Code})
 	}
 	for _, t := range d.Consumes {
-		s.Dependencies = append(s.Dependencies, Dependency{To: t.Topic, Kind: KindConsume, Origin: OriginModel, Purpose: t.Purpose,
+		s.Dependencies = append(s.Dependencies, Dependency{To: TopicKey(t.Topic), Kind: KindConsume, Origin: OriginModel, Purpose: t.Purpose,
 			Via: Via{Broker: t.Broker, Name: t.Topic}, Evidence: t.Evidence, Code: t.Code})
 	}
 	for _, ds := range d.DataStores {
