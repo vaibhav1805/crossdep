@@ -1,0 +1,12 @@
+# Starts the whole stack for an integration test; not a runtime dependency.
+services:
+  vote:
+    build: ../vote
+    depends_on: [db]
+  result:
+    build: .
+    depends_on: [redis]
+  redis:
+    image: redis:7
+  db:
+    image: postgres:16

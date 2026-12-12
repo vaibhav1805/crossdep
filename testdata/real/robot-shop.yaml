@@ -26,6 +26,6 @@ edges:
   - ratings -> catalogue
   - ratings -> mysql
   - dispatch -> rabbitmq
-  - load -> web
+  - load-gen -> web   # the load-gen folder, deployed as "load" (issue 3)
 min_recall: 0.95
 min_precision: 0.95

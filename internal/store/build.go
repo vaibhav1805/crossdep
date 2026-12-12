@@ -24,7 +24,7 @@ const (
 var strengthRank = map[string]int{model.StrengthExact: 3, model.StrengthStrong: 2, model.StrengthFuzzy: 1}
 
 type node struct {
-	id, kind, path, repo, commit, origin string
+	id, name, kind, path, repo, commit, origin string
 }
 
 type aliasRow struct {
@@ -44,19 +44,32 @@ type Builder struct {
 	evidence []evRow
 	warnings []string
 	notes    []string
+	// Several repos in one scan: nodes belong to the repo whose files name
+	// them, and a name resolves inside its own repo first (see repos.go).
+	multi bool
+	roots map[string]bool
+	ctx   string // repo of the fact or evidence being resolved
+	cross bool   // whether a lookup may land on another repo's service
 }
 
 func newBuilder() *Builder {
-	return &Builder{nodes: map[string]*node{}, aliases: map[string]map[string]aliasRow{}, observed: map[string]bool{}}
+	return &Builder{nodes: map[string]*node{}, aliases: map[string]map[string]aliasRow{}, observed: map[string]bool{}, roots: map[string]bool{}}
 }
 
 func (b *Builder) addNode(id, kind, path, repo, commit, origin string) *node {
 	if n, ok := b.nodes[id]; ok {
 		return n
 	}
-	n := &node{id: id, kind: kind, path: path, repo: repo, commit: commit, origin: origin}
+	name := id
+	if repo != "" && strings.HasPrefix(id, resolve.Normalize(repo)+"/") {
+		name = strings.TrimPrefix(id, resolve.Normalize(repo)+"/")
+	}
+	n := &node{id: id, name: name, kind: kind, path: path, repo: repo, commit: commit, origin: origin}
 	b.nodes[id] = n
 	b.addAlias(id, id, origin, model.StrengthExact)
+	if name != id {
+		b.addAlias(name, id, origin, model.StrengthExact) // "user" names robot-shop/user as much as sock-shop/user
+	}
 	return n
 }
 
@@ -78,9 +91,10 @@ func (b *Builder) addAlias(alias, nodeID, origin, strength string) {
 
 func isTopic(n *node) bool { return n.kind == model.KindTopic }
 
-// lookup finds the node for a raw name. wantTopic limits the search to topic
-// nodes (or to non-topic nodes when false).
-func (b *Builder) lookup(raw string, wantTopic, allowFuzzy bool) (string, string) {
+// lookupWhere finds the node for a raw name among the nodes keep accepts (all
+// when keep is nil). wantTopic limits the search to topic nodes (or to
+// non-topic nodes when false).
+func (b *Builder) lookupWhere(raw string, wantTopic, allowFuzzy bool, keep func(*node) bool) (string, string) {
 	cands := []string{raw}
 	if !wantTopic {
 		cands = resolve.HostCandidates(raw)
@@ -91,7 +105,7 @@ func (b *Builder) lookup(raw string, wantTopic, allowFuzzy bool) (string, string
 		m := b.aliases[resolve.Normalize(c)]
 		best, bestRank, tie := "", 0, false
 		for id, row := range m {
-			if isTopic(b.nodes[id]) != wantTopic {
+			if isTopic(b.nodes[id]) != wantTopic || (keep != nil && !keep(b.nodes[id])) {
 				continue
 			}
 			r := strengthRank[row.strength]
@@ -126,7 +140,7 @@ func (b *Builder) lookup(raw string, wantTopic, allowFuzzy bool) (string, string
 				continue
 			}
 			for id := range m {
-				if !isTopic(b.nodes[id]) {
+				if !isTopic(b.nodes[id]) && (keep == nil || keep(b.nodes[id])) {
 					matches[id] = true
 				}
 			}
@@ -160,12 +174,12 @@ func (b *Builder) addScope(sc *scope.Scope) {
 	}
 	for _, svc := range sc.Services {
 		id := resolve.Normalize(svc.Name)
-		if count[id] > 1 { // same name in two repos: qualify with the repo
+		if count[id] > 1 || b.multi { // several repos: qualify with the repo (unqualify drops it again when unique)
 			id = resolve.Normalize(svc.Root.Name) + "/" + id
 		}
 		rel, _ := filepath.Rel(svc.Root.Path, svc.Path)
 		n := b.addNode(id, model.KindService, filepath.ToSlash(filepath.Join(svc.Root.Name, rel)), svc.Root.Name, svc.Root.Commit, "scope")
-		if count[resolve.Normalize(svc.Name)] == 1 {
+		if count[resolve.Normalize(svc.Name)] == 1 || b.multi {
 			b.addAlias(svc.Name, n.id, "scope:dir", model.StrengthExact)
 		}
 		b.addAlias(svc.Root.Name+"/"+svc.Name, n.id, "scope:repo", model.StrengthExact)
@@ -182,8 +196,8 @@ func (b *Builder) ensureService(raw, kind, origin string) (string, string) {
 	if id, how := b.lookup(raw, false, kind == model.KindService); id != "" && !distinctVariants(raw, id, how) {
 		return id, how
 	}
-	id := resolve.Normalize(raw)
-	b.addNode(id, kind, "", "", "", origin)
+	id := b.newID(raw)
+	b.addNode(id, kind, "", b.ctxRepo(), "", origin)
 	return id, "created"
 }
 
@@ -192,6 +206,7 @@ func (b *Builder) addBatch(batch *model.Batch) {
 	applyAliases := func(create bool) {
 		var rest []model.Alias
 		for _, a := range pending {
+			b.ctx = b.repoOf(a.Origin)
 			id, _ := b.lookup(a.Service, false, false)
 			if id == "" && !create {
 				rest = append(rest, a)
@@ -203,41 +218,45 @@ func (b *Builder) addBatch(batch *model.Batch) {
 			b.addAlias(a.Alias, id, a.Origin, a.Strength)
 		}
 		pending = rest
+		b.ctx = ""
 	}
 	applyAliases(false)
-	for _, f := range batch.Services {
-		kind := f.Kind
-		if kind == "" {
-			kind = model.KindService
-		}
-		// Resolve by the fact's own name or any of its aliases before guessing.
-		id, _ := b.lookup(f.Name, false, false)
-		for _, a := range f.Aliases {
-			if id != "" {
-				break
+	// Facts that name a known node go first, and their aliases with them, so
+	// a later fact can reach that node by one of those aliases (a Kubernetes
+	// deployment "load" finds the load-gen folder through the compose service
+	// "load" that builds it) whatever order the readers ran in.
+	facts := batch.Services
+	for progress := true; progress && len(facts) > 0; {
+		progress = false
+		var rest []model.ServiceFact
+		for _, f := range facts {
+			if id := b.resolveFact(f); id != "" {
+				b.applyFact(f, id)
+				progress = true
+			} else {
+				rest = append(rest, f)
 			}
-			if a.Strength != model.StrengthFuzzy {
-				id, _ = b.lookup(a.Alias, false, false)
-			}
 		}
+		facts = rest
+	}
+	for _, f := range facts {
+		id := b.resolveFact(f)
 		if id == "" {
+			kind := f.Kind
+			if kind == "" {
+				kind = model.KindService
+			}
+			b.ctx = b.factRepo(f)
 			id, _ = b.ensureService(f.Name, kind, f.Origin)
+			b.ctx = ""
 		}
-		n := b.nodes[id]
-		if n.path == "" && f.Path != "" {
-			n.path = f.Path
-		}
-		if n.kind != kind && n.origin != "scope" && kind != model.KindService {
-			n.kind = kind
-		}
-		for _, a := range f.Aliases {
-			b.addAlias(a.Alias, id, a.Origin, a.Strength)
-		}
+		b.applyFact(f, id)
 	}
 	applyAliases(true)
 	for _, e := range batch.Evidence {
 		b.addEvidence(e)
 	}
+	b.ctx, b.cross = "", false
 	// Resolve traced clients after evidence so callers seen only in traces exist.
 	for _, c := range batch.ObservedClients {
 		if id, _ := b.lookup(c, false, true); id != "" {
@@ -248,8 +267,45 @@ func (b *Builder) addBatch(batch *model.Batch) {
 	b.notes = append(b.notes, batch.Notes...)
 }
 
+// resolveFact finds the node a service fact names, by its own name or any
+// alias that is not a guess. Facts never resolve to another repo's node.
+func (b *Builder) resolveFact(f model.ServiceFact) string {
+	b.ctx = b.factRepo(f)
+	defer func() { b.ctx = "" }()
+	id, _ := b.lookup(f.Name, false, false)
+	for _, a := range f.Aliases {
+		if id != "" {
+			break
+		}
+		if a.Strength != model.StrengthFuzzy {
+			id, _ = b.lookup(a.Alias, false, false)
+		}
+	}
+	return id
+}
+
+func (b *Builder) applyFact(f model.ServiceFact, id string) {
+	kind := f.Kind
+	if kind == "" {
+		kind = model.KindService
+	}
+	n := b.nodes[id]
+	if n.path == "" && f.Path != "" {
+		n.path = f.Path
+	}
+	if n.kind != kind && n.origin != "scope" && kind != model.KindService {
+		n.kind = kind
+	}
+	for _, a := range f.Aliases {
+		b.addAlias(a.Alias, id, a.Origin, a.Strength)
+	}
+}
+
 func (b *Builder) addEvidence(e model.Evidence) {
+	b.ctx, b.cross = b.repoOf(e.Source), false
+	defer func() { b.ctx, b.cross = "", false }()
 	fromID, fromHow := b.ensureService(e.From, model.KindService, e.Reader)
+	b.cross = true
 	var toID, toHow string
 	if e.ToKind == model.KindTopic {
 		toID, toHow = b.lookup(e.To, true, false)
@@ -269,8 +325,8 @@ func (b *Builder) addEvidence(e model.Evidence) {
 			if kind == model.KindService && strings.Contains(e.To, ".") && len(resolve.HostCandidates(e.To)) == 1 {
 				kind = model.KindExternal
 			}
-			toID = resolve.Normalize(e.To)
-			b.addNode(toID, kind, "", "", "", "unresolved")
+			toID = b.newID(e.To)
+			b.addNode(toID, kind, "", b.ctxRepo(), "", "unresolved")
 			toHow = "created"
 		} else if n := b.nodes[toID]; n.origin != "scope" && n.kind == model.KindService &&
 			(e.ToKind == model.KindDatabase || e.ToKind == model.KindCache || e.ToKind == model.KindBroker) {
@@ -293,7 +349,7 @@ func (b *Builder) addEvidence(e model.Evidence) {
 }
 
 func worst(a, b string) string {
-	rank := map[string]int{"exact": 0, "created": 1, "fuzzy": 2, "ambiguous": 3}
+	rank := map[string]int{"exact": 0, "created": 1, "cross-repo": 2, "fuzzy": 3, "ambiguous": 4}
 	if rank[b] > rank[a] {
 		return b
 	}
@@ -417,6 +473,9 @@ func (b *Builder) scoreEdges() []Edge {
 		} else if a.resolv["fuzzy"] {
 			e.Flags = append(e.Flags, "fuzzy-match")
 		}
+		if a.resolv["cross-repo"] {
+			e.Flags = append(e.Flags, "cross-repo")
+		}
 		if toKind == model.KindTopic {
 			if a.edgeKinds[model.EdgeConsume] && producers[k[1]] == 0 {
 				e.Flags = append(e.Flags, "no-known-producer")
@@ -444,8 +503,13 @@ type ScanInfo struct {
 // Build resolves and writes one full scan.
 func (s *Store) Build(sc *scope.Scope, batch *model.Batch, info ScanInfo) (*Summary, error) {
 	b := newBuilder()
+	for _, r := range sc.Roots {
+		b.roots[r.Name] = true
+	}
+	b.multi = len(sc.Roots) > 1
 	b.addScope(sc)
 	b.addBatch(batch)
+	b.unqualify()
 	edges := b.scoreEdges()
 	codeNodes, codeOwners, codeRows := b.codeRows(batch)
 

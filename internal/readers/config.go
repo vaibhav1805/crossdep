@@ -58,7 +58,7 @@ func (Helm) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 		blocks := map[string]string{}
 		for _, doc := range docs {
 			for _, kv := range mapPairs(doc) {
-				if svc := umbrellaOwner(sc, kv[0].Value); svc != "" {
+				if svc := umbrellaOwner(sc, f.Root, kv[0].Value); svc != "" {
 					blocks[kv[0].Value] = svc
 				}
 			}
@@ -96,13 +96,17 @@ func (Helm) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 // umbrellaOwner maps a top-level values key to a scope service: exact compact
 // match first (cartService -> cartservice), then a service whose compact name
 // prefixes the key (cartDatabase -> cartservice).
-func umbrellaOwner(sc *scope.Scope, key string) string {
-	if svc := serviceByCompactName(sc, key); svc != nil {
+// Only services of the chart's own repo count.
+func umbrellaOwner(sc *scope.Scope, root *scope.Root, key string) string {
+	if svc := serviceByCompactNameIn(sc, root, key); svc != nil {
 		return svc.Name
 	}
 	k := strings.ToLower(nonAlnumKey.ReplaceAllString(key, ""))
 	best, bestLen, tie := "", 0, false
 	for _, svc := range sc.Services {
+		if svc.Root != root {
+			continue
+		}
 		c := resolve.CompactKey(svc.Name)
 		if len(c) >= 3 && strings.HasPrefix(k, c) {
 			switch {
@@ -131,13 +135,18 @@ func (Compose) Name() string { return "compose" }
 
 var composeFile = regexp.MustCompile(`^(docker-)?compose([-.].*)?\.ya?ml$`)
 
+// testCompose matches compose files that start the stack for a test run
+// (docker-compose.test.yml, compose.e2e.yaml): their depends_on lists what a
+// test needs, not what the services call.
+var testCompose = regexp.MustCompile(`(?i)(^|[._-])(test|tests|e2e|ci|integration)([._-]|$)`)
+
 func (Compose) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 	b := &model.Batch{}
 	for _, f := range sc.Files {
 		if ctx.Err() != nil {
 			return b, ctx.Err()
 		}
-		if !composeFile.MatchString(filepath.Base(f.Abs)) {
+		if base := filepath.Base(f.Abs); !composeFile.MatchString(base) || testCompose.MatchString(strings.TrimSuffix(strings.TrimSuffix(base, ".yml"), ".yaml")) {
 			continue
 		}
 		data, err := sc.Read(f)
@@ -173,7 +182,7 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch) 
 			}
 		}
 		if ctxPath == "" && fact.Name == name {
-			if s := folderServiceFor(sc, name, str(mapGet(svc, "image"))); s != nil {
+			if s := folderServiceFor(sc, f.Root, name, str(mapGet(svc, "image"))); s != nil {
 				fact = model.ServiceFact{Name: s.Name, Kind: model.KindService, Origin: origin,
 					Aliases: []model.Alias{{Alias: name, Service: s.Name, Origin: origin, Strength: model.StrengthStrong}}}
 			}
@@ -223,7 +232,7 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch) 
 // folder service: the image's repository name is the folder's name
 // (springcommunity/spring-petclinic-api-gateway), or exactly one folder name
 // ends in "-<compose name>" (spring-petclinic-api-gateway for api-gateway).
-func folderServiceFor(sc *scope.Scope, name, image string) *scope.Service {
+func folderServiceFor(sc *scope.Scope, root *scope.Root, name, image string) *scope.Service {
 	if image != "" {
 		base := image
 		if i := strings.LastIndexByte(base, '/'); i >= 0 {
@@ -233,6 +242,9 @@ func folderServiceFor(sc *scope.Scope, name, image string) *scope.Service {
 			base = base[:i]
 		}
 		for _, s := range sc.Services {
+			if s.Root != root {
+				continue // another repo's folder of the same name is another service
+			}
 			if resolve.Normalize(s.Name) == resolve.Normalize(base) && resolve.Normalize(s.Name) != resolve.Normalize(name) {
 				return s
 			}
@@ -241,6 +253,9 @@ func folderServiceFor(sc *scope.Scope, name, image string) *scope.Service {
 	var hit *scope.Service
 	suffix := "-" + resolve.Normalize(name)
 	for _, s := range sc.Services {
+		if s.Root != root {
+			continue
+		}
 		n := resolve.Normalize(s.Name)
 		if n == resolve.Normalize(name) {
 			return nil // the compose name is already a folder service

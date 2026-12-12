@@ -117,86 +117,20 @@ func (GRPCStubs) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error
 		}
 	}
 	pairs, rpcLinks := 0, 0
+	// A stub pairs with a server in the same repo only: two repos that both
+	// carry demo.proto are usually two copies of one app, not one system.
+	inRoot := func(hits []stubHit, root *scope.Root) []stubHit {
+		var out []stubHit
+		for _, h := range hits {
+			if h.file.Root == root {
+				out = append(out, h)
+			}
+		}
+		return out
+	}
 	for _, svc := range protoNames(protos) {
-		providers := map[string]bool{}
-		for _, s := range servers[svc] {
-			providers[s.owner] = true
-		}
-		if len(providers) != 1 {
-			continue // nobody, or several services, serve it: the provider is unclear
-		}
-		var provider string
-		for p := range providers {
-			provider = p
-		}
-		handlers := map[string][2]any{} // rpc -> {file, line}
-		for _, s := range servers[svc] {
-			for _, rpc := range protos[svc].rpcs {
-				if _, ok := handlers[rpc]; ok {
-					continue
-				}
-				if ln := findHandler(s.lines, rpc); ln > 0 {
-					handlers[rpc] = [2]any{s.file, ln}
-				}
-			}
-		}
-		if len(handlers) < len(protos[svc].rpcs) {
-			// handlers can sit beside the registration, in another file of the provider
-			for _, f := range sc.Files {
-				if !hasExt(f.Abs, codeExts...) || isTestPath(f.Rel) || isGeneratedStub(f.Rel) {
-					continue
-				}
-				if o := sc.Owner(f.Abs); o == nil || o.Name != provider {
-					continue
-				}
-				data, err := sc.Read(f)
-				if err != nil || len(data) > maxLiteralFile || generatedHeader(data) {
-					continue
-				}
-				lines := scope.Lines(data)
-				for _, rpc := range protos[svc].rpcs {
-					if _, ok := handlers[rpc]; ok {
-						continue
-					}
-					if ln := findHandler(lines, rpc); ln > 0 {
-						handlers[rpc] = [2]any{f, ln}
-					}
-				}
-			}
-		}
-		for _, c := range clients[svc] {
-			if c.owner == provider {
-				continue
-			}
-			pairs++
-			b.Evidence = append(b.Evidence, model.Evidence{
-				From: c.owner, To: provider, EdgeKind: model.EdgeGRPC, Kind: model.Inferred, Reader: "grpc-stubs",
-				Source: relSource(c.file), Line: c.line, Commit: c.file.Root.Commit, Confidence: confGRPCStub,
-				Detail: "client stub for gRPC service " + svc,
-			})
-			linked := false
-			for _, rpc := range protos[svc].rpcs {
-				h, ok := handlers[rpc]
-				if !ok {
-					continue
-				}
-				ln := findCall(c.lines, rpc)
-				if ln == 0 {
-					continue
-				}
-				hf := h[0].(scope.File)
-				sym := svc + "." + rpc
-				b.CodeRefs = append(b.CodeRefs,
-					model.CodeRef{From: c.owner, To: provider, Role: model.RoleCaller, Repo: c.file.Root.Name, File: c.file.Rel, Line: ln, Symbol: sym, Reader: "grpc-stubs"},
-					model.CodeRef{From: c.owner, To: provider, Role: model.RoleHandler, Repo: hf.Root.Name, File: hf.Rel, Line: h[1].(int), Symbol: sym, Reader: "grpc-stubs"},
-				)
-				rpcLinks++
-				linked = true
-			}
-			if !linked {
-				b.CodeRefs = append(b.CodeRefs, model.CodeRef{From: c.owner, To: provider, Role: model.RoleCaller,
-					Repo: c.file.Root.Name, File: c.file.Rel, Line: c.line, Symbol: svc + " client", Reader: "grpc-stubs"})
-			}
+		for _, root := range sc.Roots {
+			pairs, rpcLinks = stubPairs(sc, b, protos, svc, root, inRoot(servers[svc], root), inRoot(clients[svc], root), pairs, rpcLinks)
 		}
 	}
 	if pairs > 0 {
@@ -354,4 +288,91 @@ func findCall(lines []string, rpc string) int {
 		}
 	}
 	return 0
+}
+
+// stubPairs links the clients of one proto service in one repo to the one
+// service there that serves it.
+func stubPairs(sc *scope.Scope, b *model.Batch, protos map[string]protoService, svc string, root *scope.Root,
+	servers, clients []stubHit, pairs, rpcLinks int) (int, int) {
+	providers := map[string]bool{}
+	for _, s := range servers {
+		providers[s.owner] = true
+	}
+	if len(providers) != 1 {
+		return pairs, rpcLinks // nobody, or several services, serve it: the provider is unclear
+	}
+	var provider string
+	for p := range providers {
+		provider = p
+	}
+	handlers := map[string][2]any{} // rpc -> {file, line}
+	for _, s := range servers {
+		for _, rpc := range protos[svc].rpcs {
+			if _, ok := handlers[rpc]; ok {
+				continue
+			}
+			if ln := findHandler(s.lines, rpc); ln > 0 {
+				handlers[rpc] = [2]any{s.file, ln}
+			}
+		}
+	}
+	if len(handlers) < len(protos[svc].rpcs) {
+		// handlers can sit beside the registration, in another file of the provider
+		for _, f := range sc.Files {
+			if !hasExt(f.Abs, codeExts...) || isTestPath(f.Rel) || isGeneratedStub(f.Rel) {
+				continue
+			}
+			if o := sc.Owner(f.Abs); o == nil || o.Name != provider || f.Root != root {
+				continue
+			}
+			data, err := sc.Read(f)
+			if err != nil || len(data) > maxLiteralFile || generatedHeader(data) {
+				continue
+			}
+			lines := scope.Lines(data)
+			for _, rpc := range protos[svc].rpcs {
+				if _, ok := handlers[rpc]; ok {
+					continue
+				}
+				if ln := findHandler(lines, rpc); ln > 0 {
+					handlers[rpc] = [2]any{f, ln}
+				}
+			}
+		}
+	}
+	for _, c := range clients {
+		if c.owner == provider {
+			continue
+		}
+		pairs++
+		b.Evidence = append(b.Evidence, model.Evidence{
+			From: c.owner, To: provider, EdgeKind: model.EdgeGRPC, Kind: model.Inferred, Reader: "grpc-stubs",
+			Source: relSource(c.file), Line: c.line, Commit: c.file.Root.Commit, Confidence: confGRPCStub,
+			Detail: "client stub for gRPC service " + svc,
+		})
+		linked := false
+		for _, rpc := range protos[svc].rpcs {
+			h, ok := handlers[rpc]
+			if !ok {
+				continue
+			}
+			ln := findCall(c.lines, rpc)
+			if ln == 0 {
+				continue
+			}
+			hf := h[0].(scope.File)
+			sym := svc + "." + rpc
+			b.CodeRefs = append(b.CodeRefs,
+				model.CodeRef{From: c.owner, To: provider, Role: model.RoleCaller, Repo: c.file.Root.Name, File: c.file.Rel, Line: ln, Symbol: sym, Reader: "grpc-stubs"},
+				model.CodeRef{From: c.owner, To: provider, Role: model.RoleHandler, Repo: hf.Root.Name, File: hf.Rel, Line: h[1].(int), Symbol: sym, Reader: "grpc-stubs"},
+			)
+			rpcLinks++
+			linked = true
+		}
+		if !linked {
+			b.CodeRefs = append(b.CodeRefs, model.CodeRef{From: c.owner, To: provider, Role: model.RoleCaller,
+				Repo: c.file.Root.Name, File: c.file.Rel, Line: c.line, Symbol: svc + " client", Reader: "grpc-stubs"})
+		}
+	}
+	return pairs, rpcLinks
 }

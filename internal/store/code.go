@@ -46,13 +46,19 @@ type codeRow struct {
 func (b *Builder) codeRows(batch *model.Batch) ([]model.CodeNode, []string, []codeRow) {
 	ix := newCodeIndex(batch.CodeNodes)
 	owners := make([]string, len(batch.CodeNodes))
+	// Code attaches to nodes that already exist; the repo it was read in
+	// picks between same-named services.
+	b.cross = true
+	defer func() { b.ctx, b.cross = "", false }()
 	for i, n := range batch.CodeNodes {
+		b.ctx = b.repoOf(n.Repo)
 		if id, _ := b.lookup(n.Service, false, false); id != "" {
 			owners[i] = id
 		}
 	}
 	var rows []codeRow
 	for _, l := range batch.CodeLinks {
+		b.ctx = b.repoOf(l.Source)
 		f, _ := b.lookup(l.From, false, false)
 		t, _ := b.lookup(l.To, false, false)
 		if f == "" || t == "" || f == t {
@@ -62,6 +68,7 @@ func (b *Builder) codeRows(batch *model.Batch) ([]model.CodeNode, []string, []co
 			file: l.Source, line: l.Line, reader: l.Reader, detail: l.Relation})
 	}
 	for _, r := range batch.CodeRefs {
+		b.ctx = b.repoOf(r.Repo)
 		f, _ := b.lookup(r.From, false, false)
 		t, _ := b.lookup(r.To, r.Role == "", true)
 		if f == "" || t == "" || f == t {
