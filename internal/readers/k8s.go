@@ -2,6 +2,7 @@ package readers
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -65,7 +66,8 @@ func (k Kubernetes) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 			objs = append(objs, k8sObj{kind, str(path(doc, "metadata", "name")), str(path(doc, "metadata", "namespace")), doc, f})
 		}
 	}
-	configMaps := map[string]k8sObj{}
+	configMaps := map[string][]k8sObj{}
+	perDir := map[string]int{} // workloads per manifest folder
 	var workloads []workload
 	for _, o := range objs {
 		if secretKinds[o.kind] || o.name == "" {
@@ -73,7 +75,7 @@ func (k Kubernetes) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 		}
 		switch {
 		case o.kind == "ConfigMap":
-			configMaps[o.name] = o
+			configMaps[o.name] = append(configMaps[o.name], o)
 		case workloadKinds[o.kind]:
 			tmpl := path(o.doc, "spec", "template")
 			if o.kind == "CronJob" {
@@ -84,18 +86,50 @@ func (k Kubernetes) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 				w.labels[kv[0].Value] = kv[1].Value
 			}
 			workloads = append(workloads, w)
+			perDir[filepath.Dir(o.f.Abs)]++
 		}
 	}
 	for _, w := range workloads {
 		origin := "kubernetes:" + relSource(w.f)
 		fact := model.ServiceFact{Name: w.name, Kind: model.KindService, Origin: origin}
+		// A workload built from a source folder of another name
+		// (teastore-auth from tools.descartes.teastore.auth) is that folder's service.
+		if sc.ServiceByName(w.f.Root, w.name) == nil {
+			if s := folderServiceFor(sc, w.f.Root, w.name, firstImage(w.pod)); s != nil {
+				fact = model.ServiceFact{Name: s.Name, Kind: model.KindService, Origin: origin,
+					Aliases: []model.Alias{{Alias: w.name, Service: s.Name, Origin: origin, Strength: model.StrengthStrong}}}
+			}
+		}
 		for _, l := range []string{"app.kubernetes.io/name", "app", "service"} {
-			if v := w.labels[l]; v != "" && v != w.name {
-				fact.Aliases = append(fact.Aliases, model.Alias{Alias: v, Service: w.name, Origin: origin, Strength: model.StrengthStrong})
+			if v := w.labels[l]; v != "" && v != w.name && v != fact.Name {
+				fact.Aliases = append(fact.Aliases, model.Alias{Alias: v, Service: fact.Name, Origin: origin, Strength: model.StrengthStrong})
 			}
 		}
 		b.Services = append(b.Services, fact)
-		k.readWorkloadEnv(w, configMaps, b)
+		// A ConfigMap name defined in several folders (the main manifests
+		// and a variant such as a monolith build): the workload uses the
+		// one in its own folder, else the one from the folder that holds
+		// the most workloads, the system's main set of manifests.
+		cms := map[string]k8sObj{}
+		for name, list := range configMaps {
+			best := list[0]
+			rank := func(o k8sObj) (int, int, int) {
+				same := 0
+				if filepath.Dir(o.f.Abs) == filepath.Dir(w.f.Abs) {
+					same = 1
+				}
+				return same, perDir[filepath.Dir(o.f.Abs)], -strings.Count(o.f.Rel, "/")
+			}
+			for _, o := range list[1:] {
+				a1, a2, a3 := rank(o)
+				b1, b2, b3 := rank(best)
+				if a1 > b1 || a1 == b1 && (a2 > b2 || a2 == b2 && a3 > b3) {
+					best = o
+				}
+			}
+			cms[name] = best
+		}
+		k.readWorkloadEnv(w, cms, b)
 		if v := str(path(w.meta, "annotations", DependsAnnotation)); v != "" {
 			for _, t := range strings.Split(v, ",") {
 				if t = strings.TrimSpace(t); t != "" {
@@ -189,4 +223,14 @@ func (Kubernetes) readWorkloadEnv(w workload, cms map[string]k8sObj, b *model.Ba
 			}
 		}
 	}
+}
+
+// firstImage returns the image of a pod spec's first container.
+func firstImage(pod *yaml.Node) string {
+	for _, c := range seq(mapGet(pod, "containers")) {
+		if img := str(mapGet(c, "image")); img != "" {
+			return img
+		}
+	}
+	return ""
 }

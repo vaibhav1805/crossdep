@@ -68,6 +68,48 @@ type Scope struct {
 	Files    []File
 	Config   Config
 	Skipped  []string // secret files skipped, for the scan report
+	// NotServices lists folders with a build marker that were kept out of the
+	// service list (libraries, test projects, tool modules, base images),
+	// as "root/rel: reason", for the scan report.
+	NotServices []string
+	// Deployed holds the names other readers learned a service is deployed
+	// under (compose or Kubernetes names tied to its folder) during a scan,
+	// so readers that run later can match them too.
+	Deployed map[*Service][]string
+}
+
+// Learn records that the service named svc (in repo, when given) is deployed
+// under alias. Unknown or ambiguous services are ignored.
+func (sc *Scope) Learn(repo, svc, alias string) {
+	var hit *Service
+	for _, s := range sc.Services {
+		if !strings.EqualFold(s.Name, svc) || (repo != "" && s.Root.Name != repo) {
+			continue
+		}
+		if hit != nil {
+			return
+		}
+		hit = s
+	}
+	if hit == nil || strings.EqualFold(alias, hit.Name) {
+		return
+	}
+	if sc.Deployed == nil {
+		sc.Deployed = map[*Service][]string{}
+	}
+	for _, a := range sc.Deployed[hit] {
+		if strings.EqualFold(a, alias) {
+			return
+		}
+	}
+	sc.Deployed[hit] = append(sc.Deployed[hit], alias)
+}
+
+// Names gives a service's folder name, manifest aliases and learned
+// deployed names.
+func (sc *Scope) Names(s *Service) []string {
+	out := append([]string{s.Name}, s.Aliases...)
+	return append(out, sc.Deployed[s]...)
 }
 
 var skipDirs = map[string]bool{
@@ -83,10 +125,11 @@ var genericDirs = map[string]bool{"src": true, "app": true, "service": true, "se
 
 // testDirs never become services of their own, though their files are still read.
 var testDirs = map[string]bool{"test": true, "tests": true, "spec": true, "specs": true, "e2e": true, "__tests__": true, "testdata": true, "fixtures": true, "integration-tests": true,
+	"loadtest": true, "loadtests": true, "load-test": true, "load-tests": true,
 	// generated code folders (protobuf stubs and the like) are part of their parent service
 	"genproto": true, "gen": true, "generated": true, "proto": true, "protos": true, "pb": true, "stubs": true}
 
-var markers = []string{"go.mod", "package.json", "pyproject.toml", "setup.py", "requirements.txt", "pom.xml", "build.gradle", "build.gradle.kts", "Cargo.toml", "Dockerfile", "Gemfile", "composer.json", "crossdep.service"}
+var markers = []string{"mix.exs", "go.mod", "package.json", "pyproject.toml", "setup.py", "requirements.txt", "pom.xml", "build.gradle", "build.gradle.kts", "Cargo.toml", "Dockerfile", "Gemfile", "composer.json", "crossdep.service"}
 
 // envTemplate matches env files that are meant to be committed without values.
 var envTemplate = regexp.MustCompile(`(?i)\.env\.(example|sample|template|dist|defaults)$|^(example|sample)\.env$`)
@@ -215,8 +258,28 @@ func (s *Scope) walk(root *Root) error {
 		declared[dir] = true
 		s.Services = append(s.Services, &Service{Name: cs.Name, Path: dir, Root: root, Aliases: cs.Aliases, Declared: true})
 	}
+	kinds := newModuleIndex(root.Path, candidates)
 	for dir, ms := range candidates {
-		if declared[dir] || testDirs[strings.ToLower(filepath.Base(dir))] {
+		if declared[dir] || underTestDir(root.Path, dir) {
+			continue
+		}
+		if rel, _ := filepath.Rel(root.Path, dir); hiddenDir(rel) {
+			s.NotServices = append(s.NotServices, root.Name+"/"+filepath.ToSlash(rel)+": tooling folder (hidden)")
+			continue
+		}
+		if underExampleDir(root.Path, dir) {
+			rel, _ := filepath.Rel(root.Path, dir)
+			s.NotServices = append(s.NotServices, root.Name+"/"+filepath.ToSlash(rel)+": example (under an examples folder)")
+			continue
+		}
+		if underToolDir(root.Path, dir) {
+			rel, _ := filepath.Rel(root.Path, dir)
+			s.NotServices = append(s.NotServices, root.Name+"/"+filepath.ToSlash(rel)+": developer tool (under a tools folder)")
+			continue
+		}
+		if why := kinds.notAService(dir, ms); why != "" {
+			rel, _ := filepath.Rel(root.Path, dir)
+			s.NotServices = append(s.NotServices, root.Name+"/"+filepath.ToSlash(rel)+": "+why)
 			continue
 		}
 		svc := &Service{Path: dir, Root: root, Markers: ms}
@@ -241,13 +304,54 @@ func (s *Scope) finishServices() {
 				}
 			}
 		}
-		container := children >= 2
-		if !container && !sameNameInside(s.Services, a) {
+		// Unless it is built into an image itself from its own sources: a
+		// Dockerfile next to a language manifest (realtime: Dockerfile,
+		// mix.exs, with assets/ and .devcontainer/ below) is the service.
+		container := children >= 2 && !builtFromOwnSources(a)
+		if !container && !sameNameInside(s.Services, a) && !s.memberOf(a) {
 			keep = append(keep, a)
 		}
 	}
 	sort.Slice(keep, func(i, j int) bool { return keep[i].Path < keep[j].Path })
 	s.Services = keep
+}
+
+// memberOf reports a folder with a manifest but no Dockerfile that sits
+// inside a service built from its own sources: a workspace member or
+// plug-in package of that service (api/providers/vdb/vdb-milvus inside
+// api, assets/ inside a Phoenix app), not a service of its own.
+func (s *Scope) memberOf(a *Service) bool {
+	if a.Declared {
+		return false
+	}
+	for _, m := range a.Markers {
+		if m == "Dockerfile" {
+			return false
+		}
+	}
+	for _, b := range s.Services {
+		if b != a && strings.HasPrefix(a.Path, b.Path+string(filepath.Separator)) && builtFromOwnSources(b) {
+			rel, _ := filepath.Rel(b.Root.Path, a.Path)
+			s.NotServices = append(s.NotServices, b.Root.Name+"/"+filepath.ToSlash(rel)+": package inside the "+b.Name+" service")
+			return true
+		}
+	}
+	return false
+}
+
+// builtFromOwnSources reports a folder with a Dockerfile and a manifest
+// that is not just a JavaScript workspace file.
+func builtFromOwnSources(a *Service) bool {
+	docker, own := false, false
+	for _, m := range a.Markers {
+		switch m {
+		case "Dockerfile":
+			docker = true
+		case "mix.exs", "go.mod", "pyproject.toml", "setup.py", "requirements.txt", "Gemfile", "composer.json":
+			own = true
+		}
+	}
+	return docker && own
 }
 
 // sameNameInside reports a folder that takes its name from a service folder
@@ -275,7 +379,7 @@ var (
 
 func nameService(dir string, ms []string) (string, []string) {
 	name := filepath.Base(dir)
-	if genericDirs[strings.ToLower(name)] {
+	if genericDirs[strings.ToLower(name)] && !hasServiceSiblings(dir) {
 		if parent := filepath.Base(filepath.Dir(dir)); parent != "." && parent != string(filepath.Separator) {
 			name = parent
 		}
@@ -353,6 +457,16 @@ func (s *Scope) RootOf(abs string) *Root {
 	return nil
 }
 
+// ServiceByName returns root's service called name (case-insensitive), or nil.
+func (s *Scope) ServiceByName(root *Root, name string) *Service {
+	for _, svc := range s.Services {
+		if svc.Root == root && strings.EqualFold(svc.Name, name) {
+			return svc
+		}
+	}
+	return nil
+}
+
 // ServiceByDir returns the service rooted exactly at dir.
 func (s *Scope) ServiceByDir(dir string) *Service {
 	for _, svc := range s.Services {
@@ -419,4 +533,83 @@ func gitHead(dir string) (string, bool) {
 	head := strings.TrimSpace(string(out))
 	st, err := exec.Command("git", "-C", dir, "status", "--porcelain", "--untracked-files=no").Output()
 	return head, err == nil && len(bytes.TrimSpace(st)) > 0
+}
+
+// ReadCommittedEnv, off by default, lets ReadEnvFile open an env file that
+// a compose env_file names and git tracks (backend.env, env/netbox.env).
+// Such a file is published with the repo, so it is configuration, not a
+// private secret; lines under secret-looking keys and URL credentials are
+// still dropped before anything is analysed.
+var ReadCommittedEnv bool
+
+// ReadEnvFile reads a file as Read does and, when ReadCommittedEnv is set,
+// also a secret-named env file that git tracks.
+func (s *Scope) ReadEnvFile(f File) ([]byte, error) {
+	if !IsSecretFile(f.Abs) {
+		return s.Read(f)
+	}
+	if !ReadCommittedEnv || f.Root == nil || !strings.HasSuffix(strings.ToLower(f.Abs), "env") {
+		return nil, errors.New("secret file refused")
+	}
+	rel, err := filepath.Rel(f.Root.Path, f.Abs)
+	if err != nil {
+		return nil, err
+	}
+	// Only a plain file inside the scanned repo: an env_file path can climb
+	// out of the repo (../../.env), and a committed symlink can point at a
+	// file elsewhere on the machine.
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, errors.New("secret file refused: outside the repo")
+	}
+	if st, err := os.Lstat(f.Abs); err != nil || !st.Mode().IsRegular() {
+		return nil, errors.New("secret file refused: not a regular file")
+	}
+	if exec.Command("git", "-C", f.Root.Path, "ls-files", "--error-unmatch", "--", rel).Run() != nil {
+		return nil, errors.New("secret file refused: not tracked by git")
+	}
+	data, err := readCapped(f.Abs)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, line := range strings.Split(string(data), "\n") {
+		k, _, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "export ")), "=")
+		if envSecretKey.MatchString(k) || envPassKey.MatchString(k) {
+			out = append(out, "") // keep line numbers
+			continue
+		}
+		out = append(out, urlCreds.ReplaceAllString(line, "://x@"))
+	}
+	return []byte(strings.Join(out, "\n")), nil
+}
+
+var (
+	envSecretKey = regexp.MustCompile(`(?i)(password|passwd|secret|token|private|credential|api_?key|access_?key|_key$|_salt$|pepper)`)
+	urlCreds     = regexp.MustCompile(`://[^/@\s]*@`)
+	// envPassKey covers the short forms (DB_PASS, REDIS_PWD, JWT_...).
+	envPassKey = regexp.MustCompile(`(?i)(pass|pwd|jwt|signing)`)
+)
+
+// hasServiceSiblings reports that the folders beside dir are projects of
+// their own (apps/api next to apps/web and apps/live): the parent then
+// names a group, and "api" is the service's name.
+func hasServiceSiblings(dir string) bool {
+	parent := filepath.Dir(dir)
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return false
+	}
+	n := 0
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || filepath.Join(parent, e.Name()) == dir {
+			continue
+		}
+		for _, m := range []string{"Dockerfile", "package.json", "go.mod", "pyproject.toml", "pom.xml", "Cargo.toml", "build.gradle", "Gemfile"} {
+			if _, err := os.Stat(filepath.Join(parent, e.Name(), m)); err == nil {
+				n++
+				break
+			}
+		}
+	}
+	return n >= 2
 }

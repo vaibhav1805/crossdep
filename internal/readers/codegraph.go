@@ -251,9 +251,9 @@ func (g Graphify) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, erro
 				callerFile = absFile(sc, base, l.SourceFile)
 			}
 			calleeFile := nodeFile[l.Target]
-			if l.Relation == "depends_on" {
-				callerFile, calleeFile = "", "" // a build-file dependency: no import to check
-			}
+			// A depends_on link comes from a build file. The link check sets
+			// these aside: building against another running service's module
+			// is packaging (an all-in-one image bundling every war), not a call.
 			cl.add(owner[l.Source], owner[l.Target], l.Relation, conf, filepath.ToSlash(l.SourceFile), line, qid[l.Source], qid[l.Target], callerFile, calleeFile)
 		}
 		cl.emit(b)

@@ -76,11 +76,21 @@ func (GRPCStubs) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error
 	}
 	clients := map[string][]stubHit{}
 	servers := map[string][]stubHit{}
+	// Stubs pair with servers of the same repo only, so a repo with no
+	// .proto file has nothing to find: scanning getsentry/sentry for
+	// another repo's service names took most of a multi-repo scan.
+	hasProto := map[*scope.Root]bool{}
+	for _, f := range sc.Files {
+		if hasExt(f.Abs, ".proto") {
+			hasProto[f.Root] = true
+		}
+	}
+	anyName := regexp.MustCompile(alt)
 	for _, f := range sc.Files {
 		if ctx.Err() != nil {
 			return b, ctx.Err()
 		}
-		if !hasExt(f.Abs, codeExts...) || isTestPath(f.Rel) || isGeneratedStub(f.Rel) {
+		if !hasProto[f.Root] || !hasExt(f.Abs, codeExts...) || isTestPath(f.Rel) || isGeneratedStub(f.Rel) {
 			continue
 		}
 		owner := sc.Owner(f.Abs)
@@ -88,12 +98,15 @@ func (GRPCStubs) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error
 			continue
 		}
 		data, err := sc.Read(f)
-		if err != nil || len(data) > maxLiteralFile || generatedHeader(data) {
-			continue
+		if err != nil || len(data) > maxLiteralFile || generatedHeader(data) || !anyName.Match(data) {
+			continue // most files name no proto service at all
 		}
 		lines := scope.Lines(data)
 		cl, sv := map[string]int{}, map[string]int{}
 		for i, l := range lines {
+			if !anyName.MatchString(l) {
+				continue
+			}
 			for _, re := range client {
 				for _, m := range re.FindAllStringSubmatch(l, -1) {
 					if n := firstGroup(m); n != "" && cl[n] == 0 {

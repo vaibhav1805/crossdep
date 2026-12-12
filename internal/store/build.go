@@ -41,6 +41,7 @@ type Builder struct {
 	nodes    map[string]*node
 	aliases  map[string]map[string]aliasRow
 	observed map[string]bool
+	joined   map[string]map[string]bool // repo -> nodes of other repos its deployment files point at
 	evidence []evRow
 	warnings []string
 	notes    []string
@@ -247,7 +248,16 @@ func (b *Builder) addBatch(batch *model.Batch) {
 				kind = model.KindService
 			}
 			b.ctx = b.factRepo(f)
-			id, _ = b.ensureService(f.Name, kind, f.Origin)
+			var how string
+			id, how = b.ensureService(f.Name, kind, f.Origin)
+			// Two names declared by the same kind of file are two
+			// services: compose "pdf" is not compose "pdf-worker", however
+			// alike they look. A guess only bridges kinds of sources (a
+			// Kubernetes "cart" and the folder cartservice).
+			if (how == "fuzzy" || how == "ambiguous") && b.declaredBy(id, f.Origin, f.Name) {
+				id = b.newID(f.Name)
+				b.addNode(id, kind, "", b.ctxRepo(), "", f.Origin)
+			}
 			b.ctx = ""
 		}
 		b.applyFact(f, id)
@@ -284,7 +294,44 @@ func (b *Builder) resolveFact(f model.ServiceFact) string {
 	return id
 }
 
+// declaredBy reports that a node already carries a name, other than name,
+// given by the same kind of source as origin (compose:, kubernetes:, helm:).
+func (b *Builder) declaredBy(id, origin, name string) bool {
+	kind, _, ok := strings.Cut(origin, ":")
+	if !ok {
+		return false
+	}
+	want := resolve.Normalize(name)
+	for alias, m := range b.aliases {
+		if row, ok := m[id]; ok && alias != want && strings.HasPrefix(row.origin, kind+":") && row.strength != model.StrengthFuzzy {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Builder) deployedElsewhere(id string) bool {
+	for _, m := range b.joined {
+		if m[id] {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *Builder) applyFact(f model.ServiceFact, id string) {
+	// A deployment file in one repo that points at another repo's service
+	// (image getsentry/relay next to a clone of relay) joins the two: the
+	// deploying repo then reaches that node by the names it uses for it.
+	if from := b.repoOf(f.Origin); b.multi && from != "" && b.nodes[id].repo != "" && b.nodes[id].repo != from && f.Repo == b.nodes[id].repo {
+		if b.joined == nil {
+			b.joined = map[string]map[string]bool{}
+		}
+		if b.joined[from] == nil {
+			b.joined[from] = map[string]bool{}
+		}
+		b.joined[from][id] = true
+	}
 	kind := f.Kind
 	if kind == "" {
 		kind = model.KindService
@@ -305,6 +352,12 @@ func (b *Builder) addEvidence(e model.Evidence) {
 	b.ctx, b.cross = b.repoOf(e.Source), false
 	defer func() { b.ctx, b.cross = "", false }()
 	fromID, fromHow := b.ensureService(e.From, model.KindService, e.Reader)
+	// A service that another repo's deployment files deploy takes its
+	// wiring from there: the compose files of its own repo describe how to
+	// run it alone for development (its own test database, a mock store).
+	if b.deployedElsewhere(fromID) && (e.Reader == "compose" || e.Reader == "config:env-template" || strings.HasPrefix(e.Reader, "monitoring")) && b.ctx == b.nodes[fromID].repo {
+		return
+	}
 	b.cross = true
 	var toID, toHow string
 	if e.ToKind == model.KindTopic {
@@ -358,7 +411,7 @@ func worst(a, b string) string {
 
 // genericEdge kinds say only "there is a link"; they are hidden when a source
 // names the protocol (the evidence rows keep them).
-var genericEdge = map[string]bool{model.EdgeNetwork: true, model.EdgeDepends: true, model.EdgeMention: true}
+var genericEdge = map[string]bool{model.EdgeNetwork: true, model.EdgeDepends: true, model.EdgeMention: true, model.EdgeStartOrder: true}
 
 // Edge is a scored dependency between two nodes.
 type Edge struct {
@@ -455,6 +508,9 @@ func (b *Builder) scoreEdges() []Edge {
 		}
 		if !obs && (dec || inf) && a.networked && b.observed[k[0]] && toKind == model.KindService {
 			e.Flags = append(e.Flags, "possibly-dead")
+		}
+		if len(a.edgeKinds) == 1 && a.edgeKinds[model.EdgeStartOrder] {
+			e.Flags = append(e.Flags, "start-order")
 		}
 		if men && !obs && !dec && !inf {
 			e.Flags = append(e.Flags, "mentioned-only")

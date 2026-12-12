@@ -126,3 +126,60 @@ func TestCompactAndFuzzyKeys(t *testing.T) {
 		t.Fatal("local host rules")
 	}
 }
+
+// TestAnalyzeValueNotHosts covers values that look like addresses but name no
+// service (issue 12).
+func TestAnalyzeValueNotHosts(t *testing.T) {
+	for _, c := range [][2]string{
+		{"RABBITMQ_HOST", "unset"},
+		{"DB_HOST", "none"},
+		{"MauiCallback", "maui://authcallback"},
+		{"CallBackUrl", "http://webapp:5100"},
+		{"RedirectUri", "https://shop.acme.io/signin-oidc"},
+		{"AppLink", "myapp://login"},
+	} {
+		if got := AnalyzeValue(c[0], c[1]); len(got) != 0 {
+			t.Errorf("%s=%s: want nothing, got %+v", c[0], c[1], got)
+		}
+	}
+	for _, c := range [][2]string{
+		{"RABBITMQ_HOST", "rabbitmq"},
+		{"ZK", "zookeeper://zk"},
+		{"Custom", "thing://orders:9000"},
+		{"uri", "lb://customers-service"},
+	} {
+		if got := AnalyzeValue(c[0], c[1]); len(got) != 1 {
+			t.Errorf("%s=%s: want one target, got %+v", c[0], c[1], got)
+		}
+	}
+}
+
+// Spring, shell and compose defaults all expand, nested ones innermost first.
+func TestExpandDefaults(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://${TRAIN_SERVICE_HOST:ts-train-service}:${TRAIN_SERVICE_PORT:14567}": "http://ts-train-service:14567",
+		"${API_URL:-http://api:5001}":            "http://api:5001",
+		"${API_URL-http://api:5001}":             "http://api:5001",
+		"${A:-${B:-http://api:5001}}":            "http://api:5001",
+		"jdbc:mysql://${H:ts-travel-mysql}:3306": "jdbc:mysql://ts-travel-mysql:3306",
+	} {
+		if got := expandDefaults(in); got != want {
+			t.Errorf("expandDefaults(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestOtelEnvRefsAndSchemaKeys(t *testing.T) {
+	if got := ExpandDefaults("${env:JAEGER_HOST}:${env:JAEGER_GRPC_PORT}"); got != "${JAEGER_HOST}:${JAEGER_GRPC_PORT}" {
+		t.Fatalf("unset collector env refs must stay unexpanded, got %q", got)
+	}
+	if got := ExpandDefaults("${env:OTEL_HOST:-collector}:4317"); got != "collector:4317" {
+		t.Fatalf("collector env default: got %q", got)
+	}
+	if ts := AnalyzeValue("receivers.otlp.protocols.grpc.endpoint", "${env:JAEGER_HOST}:${env:JAEGER_GRPC_PORT}"); len(ts) != 0 {
+		t.Fatalf("unset env refs are not hosts: %+v", ts)
+	}
+	if ts := AnalyzeValue("$schema", "https://flagd.dev/schema/v0/flags.json"); len(ts) != 0 {
+		t.Fatalf("$schema is not a dependency: %+v", ts)
+	}
+}

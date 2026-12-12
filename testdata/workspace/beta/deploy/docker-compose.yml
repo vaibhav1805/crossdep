@@ -2,6 +2,8 @@ services:
   user:
     image: beta/user:1.0
     depends_on: [user-db, log-server]
+    environment:
+      LOG_SERVER_ADDR: log-server:514
   user-db:
     image: mongo:4
   billing:

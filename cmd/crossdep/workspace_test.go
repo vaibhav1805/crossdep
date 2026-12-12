@@ -43,13 +43,13 @@ func scanPaths(t *testing.T, paths ...string) string {
 	return db
 }
 
-func depNodes(t *testing.T, db, cmd, name string) map[string][]string {
+func depNodes(t *testing.T, db, cmd, name string, extra ...string) map[string][]string {
 	t.Helper()
 	var res struct {
 		Deps       []hop `json:"deps"`
 		Dependents []hop `json:"dependents"`
 	}
-	runJSON(t, &res, cmd, name, "--db", db)
+	runJSON(t, &res, append([]string{cmd, name, "--db", db}, extra...)...)
 	out := map[string][]string{}
 	for _, h := range append(res.Deps, res.Dependents...) {
 		out[h.Node] = h.Flags

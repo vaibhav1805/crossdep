@@ -11,7 +11,7 @@
 [![Go](https://img.shields.io/badge/go-1.26-00ADD8.svg)](go.mod)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20windows-555.svg)](#quickstart-60-seconds)
 [![MCP](https://img.shields.io/badge/MCP-8%20tools-7c3aed.svg)](docs/reference/mcp.md)
-[![Accuracy](https://img.shields.io/badge/precision%20on%205%20real%20repos-1.00-2ea44f.svg)](docs/accuracy.md)
+[![Accuracy](https://img.shields.io/badge/precision%20on%207%20real%20repos-1.00-2ea44f.svg)](docs/accuracy.md)
 
 </div>
 
@@ -78,21 +78,34 @@ Every query takes `--json`. The full walkthrough is in [docs/quickstart.md](docs
 
 ## Tested on real systems
 
-CI scans five public multi-service repos at pinned commits and compares the result
+CI scans seven public multi-service repos at pinned commits and compares the result
 with a hand-written truth file for each ([testdata/real/](testdata/real/)).
 
 | Repo | Edges found | Expected edges | Recall | Precision |
 |---|---:|---:|---:|---:|
 | [GoogleCloudPlatform/microservices-demo](https://github.com/GoogleCloudPlatform/microservices-demo) | 17 | 17 | 1.00 | 1.00 |
-| [open-telemetry/opentelemetry-demo](https://github.com/open-telemetry/opentelemetry-demo) | 70 | 33 | 1.00 | 1.00 |
+| [open-telemetry/opentelemetry-demo](https://github.com/open-telemetry/opentelemetry-demo) | 62 | 30 | 0.93 | 1.00 |
 | [instana/robot-shop](https://github.com/instana/robot-shop) | 20 | 20 | 1.00 | 1.00 |
-| [spring-petclinic/spring-petclinic-microservices](https://github.com/spring-petclinic/spring-petclinic-microservices) | 18 | 16 | 1.00 | 1.00 |
-| [FudanSELab/train-ticket](https://github.com/FudanSELab/train-ticket) | 194 | 34 | 1.00 | 1.00 |
+| [spring-petclinic/spring-petclinic-microservices](https://github.com/spring-petclinic/spring-petclinic-microservices) | 25 | 18 | 1.00 | 1.00 |
+| [FudanSELab/train-ticket](https://github.com/FudanSELab/train-ticket) | 193 | 34 | 1.00 | 1.00 |
+| [DescartesResearch/TeaStore](https://github.com/DescartesResearch/TeaStore) | 18 | 18 | 1.00 | 1.00 |
+| [dotnet/eShop](https://github.com/dotnet/eShop) | 26 | 25 | 1.00 | 1.00 |
 
 Expected edges were written from each project's README, compose files and code;
 precision is measured over edges from the services each truth file lists as complete,
-which is why "edges found" can exceed "expected". Method and caveats:
+which is why "edges found" can exceed "expected". The two OpenTelemetry misses
+are addresses set only in the demo's `.env` file, which crossdep never reads.
+Compose `depends_on` on its own only orders startup, so it is not counted as a
+call (see `--start-order`). Method and caveats:
 [docs/accuracy.md](docs/accuracy.md).
+
+Env files are never opened by default, because `.env`, `backend.env` and the
+like usually hold secrets. Some projects commit them as plain configuration
+and keep their service addresses nowhere else. `crossdep scan --committed-env`
+reads an env file only when a compose `env_file` names it and git tracks it.
+Lines under secret-looking keys (password, token, key, secret and similar)
+are dropped whole and credentials in URLs are removed before anything is
+analysed; an untracked env file is still refused.
 
 This is `crossdep graph --format dot` on robot-shop, drawn with Graphviz
 (also: [microservices-demo](docs/images/microservices-demo.svg),
@@ -215,10 +228,11 @@ make diagrams   # redraw docs/images (needs Graphviz)
   and every MCP tool end to end on `testdata/shop`, a five-service fixture with a
   planted `.env` and a k8s Secret that the tests check never reach the database.
 - **Real data** ([real-data.yml](.github/workflows/real-data.yml), pull requests,
-  pushes to main, weekly and on demand): clones the five repos above at pinned commits, builds
+  pushes to main, weekly and on demand): clones the seven repos above at pinned commits, builds
   Graphify and code-review-graph output, and checks each truth file. To run it
   locally, point `CROSSDEP_REAL_MICROSERVICES_DEMO`, `CROSSDEP_REAL_OTEL_DEMO`,
-  `CROSSDEP_REAL_ROBOT_SHOP`, `CROSSDEP_REAL_PETCLINIC` and `CROSSDEP_REAL_TRAIN_TICKET`
+  `CROSSDEP_REAL_ROBOT_SHOP`, `CROSSDEP_REAL_PETCLINIC`, `CROSSDEP_REAL_TRAIN_TICKET`,
+  `CROSSDEP_REAL_TEASTORE` and `CROSSDEP_REAL_ESHOP`
   at clones and run `go test -run Real ./cmd/crossdep/`; tests without a clone skip.
 
 ## Contributing

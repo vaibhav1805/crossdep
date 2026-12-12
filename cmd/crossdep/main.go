@@ -147,6 +147,8 @@ func run(args []string, out io.Writer) error {
 	mode := fs.String("mode", "", "keyword, semantic or hybrid")
 	format := fs.String("format", "mermaid", "graph output: mermaid or dot")
 	withCode := fs.Bool("code", false, "show code links")
+	committedEnv := fs.Bool("committed-env", false, "also read env files that a compose env_file names and git tracks (secret-looking keys are still dropped)")
+	startOrder := fs.Bool("start-order", false, "include compose depends_on links that only order startup")
 	var services, check multi
 	fs.Var(&services, "service", "only this service (repeatable)")
 	fs.Var(&check, "check", "repo root to check claims against (repeatable)")
@@ -171,6 +173,7 @@ func run(args []string, out io.Writer) error {
 		}
 		return err
 	}
+	scope.ReadCommittedEnv = *committedEnv
 	pos := fs.Args()
 
 	in := inputs{config: *config, graphify: graphify, crg: crg, observed: observed, mentions: mentions, docs: *docsDir}
@@ -201,6 +204,7 @@ func run(args []string, out io.Writer) error {
 		return err
 	}
 	defer st.Close()
+	st.StartOrder = *startOrder
 	switch cmd {
 	case "services":
 		nodes, err := st.Nodes(*kind)
@@ -352,7 +356,7 @@ func scan(roots []string, dbPath string, in inputs, asJSON bool, out io.Writer) 
 		}
 	}
 	if asJSON {
-		return printJSON(out, map[string]any{"db": absDB, "summary": sum, "docs": ing, "secret_files_skipped": len(sc.Skipped)})
+		return printJSON(out, map[string]any{"db": absDB, "summary": sum, "docs": ing, "secret_files_skipped": len(sc.Skipped), "not_services": sc.NotServices})
 	}
 	fmt.Fprintf(out, "scanned %d root(s): %d services, %d nodes, %d evidence rows, %d edges (%d flagged)\n",
 		len(sc.Roots), sum.Services, sum.Nodes, sum.Evidence, sum.Edges, sum.Flagged)
@@ -364,6 +368,12 @@ func scan(roots []string, dbPath string, in inputs, asJSON bool, out io.Writer) 
 	}
 	if len(sc.Skipped) > 0 {
 		fmt.Fprintf(out, "skipped %d secret-looking file(s) unread\n", len(sc.Skipped))
+	}
+	if len(sc.NotServices) > 0 {
+		fmt.Fprintf(out, "not services: %d folder(s) with build files are libraries, tests, tools or base images:\n", len(sc.NotServices))
+		for _, n := range sc.NotServices {
+			fmt.Fprintln(out, "  ", n)
+		}
 	}
 	for _, n := range sum.Notes {
 		fmt.Fprintln(out, "note:", n)

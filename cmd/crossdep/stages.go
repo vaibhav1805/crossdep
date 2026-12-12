@@ -72,6 +72,7 @@ func collect(ctx context.Context, sc *scope.Scope, in inputs, withClaims bool) (
 		}
 		batch.Merge(b)
 		names = append(names, r.Name())
+		learnAliases(sc, b)
 	}
 	return batch, names, nil
 }
@@ -337,4 +338,22 @@ func sortedMapKeys(m map[string]string) []string {
 
 func signalContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt)
+}
+
+// learnAliases hands the deployed names one reader tied to a folder service
+// to the readers after it (code literals match "http://vets-service/" to
+// spring-petclinic-vets-service once compose has said so).
+func learnAliases(sc *scope.Scope, b *model.Batch) {
+	for _, f := range b.Services {
+		for _, a := range f.Aliases {
+			if a.Strength == model.StrengthStrong || a.Strength == model.StrengthExact {
+				sc.Learn(f.Repo, f.Name, a.Alias)
+			}
+		}
+	}
+	for _, a := range b.Aliases {
+		if a.Strength == model.StrengthStrong || a.Strength == model.StrengthExact {
+			sc.Learn("", a.Service, a.Alias)
+		}
+	}
 }

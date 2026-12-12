@@ -44,6 +44,20 @@ workspace, not a service. Test and generated-code folders (`tests`, `e2e`,
 `testdata`, `genproto`, `gen`, `proto`, `pb` and similar) are read but never
 become services of their own.
 
+A build file alone does not make something that runs. These folders are
+reported as **not services** in the scan report (`not_services` in `--json`)
+and get no node:
+
+- test projects: under a test folder at any depth, a folder named like
+  `basket.unittests` or `orders-e2e`, or a `.csproj` that references a test SDK;
+- a .NET Aspire AppHost (it wires services together; the `aspire` reader reads it);
+- .NET class libraries (a `.csproj` with no web SDK and no `Exe` output);
+- Maven modules packaged as a `jar` library that other modules in the repo
+  depend on and that have no Spring Boot plugin or `main`;
+- a Go `tools` module (`//go:build tools`);
+- base images: a folder whose name ends in `base` (such as `dockerbase`) and
+  whose image other Dockerfiles start `FROM`.
+
 When the layout is not obvious, put a `crossdep.yaml` at the top of the first
 scan root (or pass `--config`) to declare services, their paths and aliases,
 and globs to ignore. See `crossdep.example.yaml` in the repository.
@@ -79,7 +93,7 @@ each fact that one thing depends on another becomes an **evidence row**:
 
 ## Readers
 
-The first seven readers run on every scan. The code graph readers run when a
+The readers from `contracts:openapi` to `registry-enums` run on every scan. The code graph readers run when a
 graph is found in a scan root or passed with `--graphify` or `--crg`. The rest
 run only when you pass their input.
 
@@ -91,11 +105,15 @@ run only when you pass their input.
 | `kubernetes` | Plain manifests (and `helm template` output): workload env values, `configMapKeyRef` and `envFrom` ConfigMaps; Service objects give DNS aliases; `ExternalName` Services point at external hosts. Workloads are Deployment, StatefulSet, DaemonSet, Job, CronJob, Argo Rollout and DeploymentConfig. Files under `templates/` are skipped. | declared | 0.8 |
 | `kubernetes:annotation` | The `crossdep.io/depends-on: a, b` annotation on a workload. | declared, `depends` | 0.8 |
 | `helm` | `values*.yaml` next to a `Chart.yaml`. In an umbrella chart, each top-level block (`cartService:`) belongs to the matching service; shared settings belong to none. | declared | 0.8 |
-| `compose` | `docker-compose*.yml` and `compose*.yml`: `depends_on`, `links`, `environment`; `build` context and `hostname` give aliases; well-known images set the node kind. `env_file` entries are never opened. | declared | 0.75 |
+| `compose` | `docker-compose*.yml` and `compose*.yml`: `depends_on`, `links`, `environment`; `build` context and `hostname` give aliases; well-known images set the node kind. A `depends_on` counts as a call only when the target is a database, cache or broker, or an environment key names it (`CART_ADDR` for `cart`); otherwise it is kept as a start-order link (below). An address key whose value is set outside the repo (`GRAFANA_HOST: ${GRAFANA_HOST}`) still links to the service it names. `env_file` entries are never opened. | declared | 0.75 (0.4 for start order) |
 | `proxy-config` | nginx-style config (`*.conf`, `*.conf.template`, `nginx*`): `proxy_pass`, `grpc_pass` and `upstream` servers that name a known service. | declared | 0.75 |
 | `config` | `application*`, `bootstrap*`, `config*`, `settings*` and `appsettings*` files in YAML, JSON or `.properties`. | declared | 0.65 |
 | `config:env-template` | Committed env templates: `.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `.env.defaults`, `example.env`. | declared | 0.6 |
 | `config:dockerfile` | `ENV` defaults in Dockerfiles. | declared | 0.6 |
+| `aspire` | A .NET Aspire AppHost (`DistributedApplication.CreateBuilder`): `AddProject`, `AddRedis`, `AddPostgres`, `AddRabbitMQ` and similar give nodes and aliases; `WithReference`, an endpoint passed to `WithEnvironment`, and resources handed to a gateway become edges. `WaitFor`, parent relationships and callback URLs (keys ending in `Callback` or `Client`) are not calls. | declared | 0.8 |
+| `monitoring:grafana`, `monitoring:prometheus` | Grafana datasource provisioning files (Grafana -> Prometheus, Jaeger, OpenSearch and so on) and Prometheus `scrape_configs` targets that name a known service. | declared, `http` | 0.75 |
+| `spring-cloud` | `pom.xml` and Gradle files: a Eureka client depends on the repo's one Eureka server folder, a Spring Cloud Config client on its one config server folder. | inferred, `http` | 0.6 |
+| `registry-enums` | A shared Java enum whose constants name two or more known services, such as TeaStore's `Service.PERSISTENCE("teastore-persistence")`; each use of a constant in another service's code is a call to that service. | inferred, `network` | 0.6 |
 | `code-literals` | Quoted addresses of already-known services in source files: `"http://orders:8080/..."` or `"orders:8080"` (0.6), the default of an address variable such as `getenv("CART_HOST", "cart")` (0.55), or a distinctive bare name such as `"ts-order-service"` (0.45). Test files are skipped. | inferred | 0.45 to 0.6 |
 | `grpc-stubs` | The client and server names protoc generates, in source files: a service holding the client stub depends on the one service holding the server base. Also pairs rpc calls with handlers (tier 2). | inferred, `grpc` | 0.7 |
 | `graphify` | `graphify-out/graph.json`: code links that cross a service boundary and pass the link checks. | inferred, `code` | 0.6 / 0.45 / 0.25 for EXTRACTED / INFERRED / AMBIGUOUS links |
@@ -302,6 +320,11 @@ Flags mark edges where sources disagree or where identity is unsure.
 | `mentioned-only` | the only evidence is mentions |
 | `fuzzy-match` | at least one row's names were matched fuzzily (and none ambiguously) |
 | `cross-repo` | the caller's repo has no service of that name, so the target is another scanned repo's service |
+| `start-order` | the only evidence is a compose `depends_on` that nothing else backs, so it may only order startup |
+
+Start-order edges are stored but hidden from `deps`, `dependents`, `graph`,
+`services` counts and `conflicts`. Pass `--start-order` to any query to show
+them, or `conflicts --flag start-order` to list them.
 
 `possibly-dead` needs runtime data: it is only set for callers that the
 `--observed` input covers.

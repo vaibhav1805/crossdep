@@ -357,7 +357,7 @@ func TestConfigFiles(t *testing.T) {
 		"gateway/src/main/resources/application.properties": "spring.datasource.url=jdbc:postgresql://pg-main:5432/app\nbroker.host: rabbit:5672\n",
 		"gateway/appsettings.json":                          `{"Kestrel":{"EndpointDefaults":{"Protocols":"Http2"}},"Logging":{"LogLevel":{"Default":"Information"}},"CartStore":{"connectionString":"redis-cart:6379"}}`,
 		"gateway/config.yaml":                               "upstreams:\n  inventory:\n    grpc_addr: inventory:50051\n  password: http://pwhost:1\n",
-		"gateway/settings.toml":                             "x = 'http://not-read:1'\n",
+		"gateway/settings.ini":                              "x = 'http://not-read:1'\n",
 		"gateway/.env":                                      "REAL=http://real-secret:1\n",
 	})
 	b := read(t, Config{}, sc)
@@ -536,7 +536,7 @@ func TestReadersStopOnCancelledContext(t *testing.T) {
 	sc := setup(t, map[string]string{"a/go.mod": "module a\n", "a/openapi.yaml": "openapi: 3.0.0\n"})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	for _, r := range []Reader{Contracts{}, Kubernetes{}, Helm{}, Compose{}, Config{}} {
+	for _, r := range []Reader{Contracts{}, Kubernetes{}, Helm{}, Compose{}, Aspire{}, Config{}, SpringCloud{}, Monitoring{}, RegistryEnums{}} {
 		if _, err := r.Read(ctx, sc); err == nil {
 			t.Errorf("%s ignored a cancelled context", r.Name())
 		}

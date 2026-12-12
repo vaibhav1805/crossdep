@@ -214,6 +214,7 @@ func TestImportChecksPerLanguage(t *testing.T) {
 		{"js require", write("j/index.js", "const c = require('../lib/client')\n"), write("k/lib/client.js", "module.exports={}\n"), true},
 		{"ts none", write("j/app.ts", "import x from 'react'\n"), write("k/lib/client2.ts", "export {}\n"), false},
 		{"cs using", write("c/A.cs", "using Shop.Cart;\n"), write("d/Cart.cs", "namespace Shop.Cart\n{}\n"), true},
+		{"cs framework namespace", write("c/G.cs", "global using Microsoft.Extensions.Hosting;\n"), write("d/HostExt.cs", "namespace Microsoft.Extensions.Hosting;\n"), false},
 		{"java wildcard", write("j/A.java", "import org.x.*;\n"), write("k/B.java", "package org.x;\n"), true},
 		{"rust unchecked", write("r/a.rs", "fn main(){}\n"), write("r2/b.rs", "fn b(){}\n"), true},
 	}

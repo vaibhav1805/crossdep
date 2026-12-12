@@ -145,7 +145,22 @@ CREATE TABLE IF NOT EXISTS chunk_code (
 type Store struct {
 	DB   *sql.DB
 	Path string
+	// StartOrder keeps edges flagged start-order (compose depends_on with
+	// nothing showing a call) in queries. They are left out by default.
+	StartOrder bool
 }
+
+// edgeFilter is the SQL condition that hides start-order edges unless
+// StartOrder is set. e is the edges table alias.
+func (s *Store) edgeFilter(e string) string {
+	if s.StartOrder {
+		return "1=1"
+	}
+	return "(',' || " + e + ".flags || ',') NOT LIKE '%,start-order,%'"
+}
+
+// EdgeFilter is edgeFilter for callers outside the package.
+func (s *Store) EdgeFilter(e string) string { return s.edgeFilter(e) }
 
 // Create makes a fresh database at path, replacing an older crossdep database.
 // It refuses to overwrite any file that is not a crossdep database.

@@ -24,7 +24,9 @@ env:
   TRAIN_TICKET_SHA: 313886e99befb94be6cd45f085c98e0019f59829
   ROBOT_SHOP_SHA: 55292e2199f2fb00a165b1f7d3045fe7f8922038
   PETCLINIC_SHA: 13ada3ceb08d51569ce8a0fbb20f34ca64a6ef8c
-  REPOS: microservices-demo opentelemetry-demo train-ticket robot-shop spring-petclinic-microservices
+  TEASTORE_SHA: 34b37f7e7be433ce72d5f9455e66922a13116749
+  ESHOP_SHA: f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd
+  REPOS: microservices-demo opentelemetry-demo train-ticket robot-shop spring-petclinic-microservices TeaStore eShop
 
 jobs:
   real:
@@ -52,6 +54,8 @@ jobs:
           fetch https://github.com/FudanSELab/train-ticket "$TRAIN_TICKET_SHA" "$RUNNER_TEMP/train-ticket"
           fetch https://github.com/instana/robot-shop "$ROBOT_SHOP_SHA" "$RUNNER_TEMP/robot-shop"
           fetch https://github.com/spring-petclinic/spring-petclinic-microservices "$PETCLINIC_SHA" "$RUNNER_TEMP/spring-petclinic-microservices"
+          fetch https://github.com/DescartesResearch/TeaStore "$TEASTORE_SHA" "$RUNNER_TEMP/TeaStore"
+          fetch https://github.com/dotnet/eShop "$ESHOP_SHA" "$RUNNER_TEMP/eShop"
 
       - name: Install Graphify and code-review-graph
         run: python -m pip install --quiet graphifyy code-review-graph
@@ -75,6 +79,8 @@ jobs:
           CROSSDEP_REAL_TRAIN_TICKET: ${{ runner.temp }}/train-ticket
           CROSSDEP_REAL_ROBOT_SHOP: ${{ runner.temp }}/robot-shop
           CROSSDEP_REAL_PETCLINIC: ${{ runner.temp }}/spring-petclinic-microservices
+          CROSSDEP_REAL_TEASTORE: ${{ runner.temp }}/TeaStore
+          CROSSDEP_REAL_ESHOP: ${{ runner.temp }}/eShop
           CROSSDEP_REAL_REPORT: ${{ runner.temp }}/accuracy.md
         run: go test -count=1 -run Real -v ./cmd/crossdep/
 

@@ -83,6 +83,11 @@ var schemeKinds = map[string][2]string{
 	"kafka": {model.EdgeBroker, model.KindBroker}, "nats": {model.EdgeBroker, model.KindBroker}, "tls": {model.EdgeNetwork, model.KindService},
 }
 
+// netSchemes are other network schemes that name a host even without a port.
+var netSchemes = map[string]bool{"tcp": true, "udp": true, "thrift": true, "zk": true, "zookeeper": true, "consul": true, "etcd": true,
+	"ldap": true, "ldaps": true, "smtp": true, "smtps": true, "ftp": true, "sftp": true, "mqtt": true, "mqtts": true, "stomp": true,
+	"nats": true, "ssh": true, "s3": true, "lb": true, "lb-ws": true, "consul+http": true}
+
 var portKinds = map[int][2]string{
 	5432: {model.EdgeDatabase, model.KindDatabase}, 3306: {model.EdgeDatabase, model.KindDatabase},
 	27017: {model.EdgeDatabase, model.KindDatabase}, 1433: {model.EdgeDatabase, model.KindDatabase}, 9042: {model.EdgeDatabase, model.KindDatabase},
@@ -92,13 +97,21 @@ var portKinds = map[int][2]string{
 }
 
 var (
-	topicKey   = regexp.MustCompile(`(?i)(topic|queue|channel|subject|stream|exchange)`)
-	pubKey     = regexp.MustCompile(`(?i)(^|[-_.])(pub|publish|publisher|produce|producer|out|outbound|output|send|sender|emit|write|dest|destination|sink)([-_.]|$)`)
-	subKey     = regexp.MustCompile(`(?i)(^|[-_.])(sub|subscribe|subscriber|subscription|consume|consumer|in|inbound|input|listen|listener|read|receive|source)([-_.]|$)`)
-	hostLike   = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$`)
+	topicKey = regexp.MustCompile(`(?i)(topic|queue|channel|subject|stream|exchange)`)
+	pubKey   = regexp.MustCompile(`(?i)(^|[-_.])(pub|publish|publisher|produce|producer|out|outbound|output|send|sender|emit|write|dest|destination|sink)([-_.]|$)`)
+	subKey   = regexp.MustCompile(`(?i)(^|[-_.])(sub|subscribe|subscriber|subscription|consume|consumer|in|inbound|input|listen|listener|read|receive|source)([-_.]|$)`)
+	// Underscores are not valid DNS, but compose service names use them
+	// (plugin_daemon, ssrf_proxy) and Docker resolves them.
+	hostLike   = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?)*$`)
 	topicLike  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._\-/:]*$`)
 	interpOnly = regexp.MustCompile(`^\$\{[^}]*\}$|^\{\{.*\}\}$|^\$[A-Z_]+$`)
 )
+
+// placeholders are values that stand in for "not set" (ENV RABBITMQ_HOST unset).
+var placeholders = map[string]bool{"unset": true, "none": true, "null": true, "nil": true, "undefined": true, "changeme": true,
+	"change-me": true, "change_me": true, "todo": true, "tbd": true, "placeholder": true, "n/a": true, "na": true, "-": true}
+
+var callbackKey = regexp.MustCompile(`(?i)(call[-_.]?back|redirect|return[-_.]?ur[il]|post[-_.]?logout)`)
 
 // IsLocalHost reports hosts that never point at another service.
 func IsLocalHost(h string) bool {
@@ -118,12 +131,26 @@ func AnalyzeValue(key, value string) []Target {
 		return nil
 	}
 	value = expandDefaults(strings.Trim(strings.TrimSpace(value), `"'`))
-	if value == "" || interpOnly.MatchString(value) || len(value) > 2048 {
+	// spring.config.import: optional:configserver:http://config-server:8888
+	for _, p := range []string{"optional:", "configserver:"} {
+		value = strings.TrimPrefix(value, p)
+	}
+	if value == "" || interpOnly.MatchString(value) || len(value) > 2048 || placeholders[strings.ToLower(value)] {
+		return nil
+	}
+	// OAuth redirect and callback URIs name where a browser or app comes
+	// back to, not a service this one calls.
+	if callbackKey.MatchString(key) || selfNameKey.MatchString(key) {
 		return nil
 	}
 	lastKey := key
 	if i := strings.LastIndexAny(key, ".:"); i >= 0 {
 		lastKey = key[i+1:]
+	}
+	// JSON Schema ids ("$schema": "https://flagd.dev/schema/...") name the
+	// file's format, not a service.
+	if lastKey == "$schema" || lastKey == "$id" || lastKey == "$ref" {
+		return nil
 	}
 	// Topics and queues by key name, unless the value is clearly an address.
 	if isTopicKey(lastKey) && !strings.Contains(value, "://") && !allHostPorts(value) {
@@ -191,15 +218,52 @@ func addressKey(key string, words map[string]bool) bool {
 	return false
 }
 
-// placeholderDefault matches ${VAR:default} (Spring) and ${VAR:-default}
-// (shell, compose); the default is what runs when the variable is unset.
-var placeholderDefault = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_.]*:-?([^{}]*)\}`)
+// placeholderDefault matches ${VAR:default} (Spring), ${VAR:-default} and
+// ${VAR-default} (shell, compose); the default is what runs when the
+// variable is unset.
+var placeholderDefault = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_.]*(?::-|:|-)([^{}]*)\}`)
 
+// otelEnvRef matches the "${env:" provider prefix of collector configs.
+var otelEnvRef = regexp.MustCompile(`\$\{env:`)
+
+// expandDefaults replaces ${VAR:-default} and ${VAR-default} by the default,
+// innermost first (${A:-${B:-http://api:5001}}).
 func expandDefaults(v string) string {
-	if !strings.Contains(v, "${") {
-		return v
+	// The OpenTelemetry collector writes ${env:NAME} and ${env:NAME:-default};
+	// "env:" is a provider prefix, not a variable with a default.
+	v = otelEnvRef.ReplaceAllString(v, "${")
+	for i := 0; i < 4 && strings.Contains(v, "${"); i++ {
+		n := placeholderDefault.ReplaceAllString(v, "$1")
+		if n == v {
+			break
+		}
+		v = n
 	}
-	return placeholderDefault.ReplaceAllString(v, "$1")
+	return v
+}
+
+// ExpandDefaults is expandDefaults for readers.
+func ExpandDefaults(v string) string { return expandDefaults(v) }
+
+// IsAddressKey reports a config key whose last part says its value is an
+// address (host, address, url, endpoint, upstream, target).
+func IsAddressKey(key string) bool {
+	if i := strings.LastIndexAny(key, ".:"); i >= 0 {
+		key = key[i+1:]
+	}
+	return addressKey(key, bareHostWords) || addressKey(key, hostWords)
+}
+
+// selfNameKey matches keys that give a node its own name in a cluster
+// (WEAVIATE_CLUSTER_HOSTNAME=node1, NODE_NAME), not a peer's address.
+var selfNameKey = regexp.MustCompile(`(?i)cluster[_.-]?hostname$|(^|[_.-])node[_.-]?name$|advertised?[_.-]?(host|addr|address|listeners?)$`)
+
+// placeholderHost reports a host written as an example to be replaced
+// (your-endpoint, xxx.eu-central-1.xxx.aws.tidbcloud.com).
+func placeholderHost(h string) bool {
+	h = strings.ToLower(h)
+	return strings.HasPrefix(h, "your-") || strings.HasPrefix(h, "replace-") || strings.HasSuffix(h, "-ip-address") || strings.HasSuffix(h, "_ip_address") || strings.HasPrefix(h, "your_") || strings.HasPrefix(h, "my-") && strings.Contains(h, ".") ||
+		strings.Contains(h, "xxx") || h == "host" || h == "hostname" || h == "true" || h == "false" || h == "none" || h == "null"
 }
 
 // isTopicKey reports keys that name a topic or queue. "upstream" holds
@@ -224,6 +288,10 @@ func allHostPorts(v string) bool {
 // a scheme with one slash never names another host.
 var localScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:/([^/]|$)`)
 
+// bucketSchemes are URL schemes whose host part is a bucket or container
+// name in an object store, not a network host.
+var bucketSchemes = map[string]bool{"s3": true, "s3a": true, "gs": true, "gcs": true, "az": true, "abfs": true, "abfss": true, "wasb": true, "wasbs": true, "oss": true}
+
 func analyzeAddress(key, v string) (Target, bool) {
 	if localScheme.MatchString(v) {
 		return Target{}, false
@@ -236,6 +304,16 @@ func analyzeAddress(key, v string) (Target, bool) {
 		if err != nil {
 			return Target{}, false
 		}
+		// s3://profiles?endpoint=http://seaweedfs:8333 names a bucket; the
+		// store it lives in is the endpoint, when one is given.
+		if bucketSchemes[strings.ToLower(u.Scheme)] {
+			for _, k := range []string{"endpoint", "endpoint_url", "s3_endpoint"} {
+				if ep := u.Query().Get(k); strings.Contains(ep, "://") {
+					return analyzeAddress(key, ep)
+				}
+			}
+			return Target{}, false
+		}
 		host := u.Hostname()
 		if u.Scheme == "dns" { // grpc dns:///orders:50051
 			host = strings.TrimPrefix(u.Path, "/")
@@ -243,11 +321,16 @@ func analyzeAddress(key, v string) (Target, bool) {
 				host = h
 			}
 		}
-		if IsLocalHost(host) || strings.ContainsAny(host, "${}") || !hostLike.MatchString(host) || isIP(host) {
+		if IsLocalHost(host) || strings.ContainsAny(host, "${}") || !hostLike.MatchString(host) || isIP(host) || placeholderHost(host) {
 			return Target{}, false
 		}
 		kinds, ok := schemeKinds[strings.ToLower(u.Scheme)]
 		if !ok {
+			// An unknown scheme with no port is usually an app link
+			// (maui://authcallback, myapp://login), not a network address.
+			if u.Port() == "" && !netSchemes[strings.ToLower(u.Scheme)] {
+				return Target{}, false
+			}
 			kinds = [2]string{model.EdgeNetwork, model.KindService}
 		}
 		if kinds[0] == model.EdgeHTTP && strings.Contains(strings.ToLower(key), "grpc") {
@@ -268,7 +351,7 @@ func analyzeAddress(key, v string) (Target, bool) {
 	if h, p, err := net.SplitHostPort(v); err == nil {
 		host, portStr = h, p
 	}
-	if IsLocalHost(host) || !hostLike.MatchString(host) || isNumber(host) || isIP(host) {
+	if IsLocalHost(host) || !hostLike.MatchString(host) || isNumber(host) || isIP(host) || placeholderHost(host) {
 		return Target{}, false
 	}
 	// A bare word under a key like SERVICE_NAME is usually the own name, not a target.
@@ -331,7 +414,8 @@ var podOrdinal = regexp.MustCompile(`-\d+$`)
 
 func looksLikePublicTLD(s string) bool {
 	switch s {
-	case "com", "net", "org", "io", "dev", "ai", "co", "app", "cloud", "in", "uk", "de", "us", "eu":
+	case "com", "net", "org", "io", "dev", "ai", "co", "app", "cloud", "in", "uk", "de", "us", "eu",
+		"invalid", "example", "edu", "gov", "info", "me", "sh", "tech", "xyz":
 		return true
 	}
 	return false

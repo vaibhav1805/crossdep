@@ -2,7 +2,9 @@ package scope
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -61,7 +63,7 @@ func TestDiscovery(t *testing.T) {
 
 func TestServiceNaming(t *testing.T) {
 	root := t.TempDir()
-	write(t, filepath.Join(root, "src", "cartservice", "src", "cartservice.csproj"), "<Project/>")
+	write(t, filepath.Join(root, "src", "cartservice", "src", "cartservice.csproj"), `<Project Sdk="Microsoft.NET.Sdk.Web"/>`)
 	write(t, filepath.Join(root, "src", "cartservice", "tests", "cartservice.tests.csproj"), "<Project/>")
 	write(t, filepath.Join(root, "src", "checkout", "Dockerfile"), "FROM scratch")
 	write(t, filepath.Join(root, "src", "checkout", "genproto", "Dockerfile"), "FROM scratch")
@@ -109,7 +111,7 @@ func TestServiceNaming(t *testing.T) {
 
 func TestCsprojAlias(t *testing.T) {
 	root := t.TempDir()
-	write(t, filepath.Join(root, "svc", "basket", "Basket.Api.csproj"), "<Project/>")
+	write(t, filepath.Join(root, "svc", "basket", "Basket.Api.csproj"), `<Project Sdk="Microsoft.NET.Sdk.Web"/>`)
 	sc, err := New([]string{root}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -251,5 +253,94 @@ func TestNestedFolderNamedAfterParentJoinsIt(t *testing.T) {
 	}
 	if o := sc.Owner(filepath.Join(root, "ratings", "html", "src", "Kernel.php")); o == nil || o.Name != "ratings" {
 		t.Fatalf("owner of the nested file: %+v", o)
+	}
+}
+
+// TestNotServices keeps libraries, test projects, tool modules and base images
+// out of the service list (issue 8).
+func TestNotServices(t *testing.T) {
+	root := t.TempDir()
+	web := `<Project Sdk="Microsoft.NET.Sdk.Web"/>`
+	write(t, filepath.Join(root, "src", "Basket.API", "Basket.API.csproj"), web)
+	write(t, filepath.Join(root, "src", "OrderProcessor", "OrderProcessor.csproj"), `<Project Sdk="Microsoft.NET.Sdk.Worker"/>`)
+	write(t, filepath.Join(root, "src", "ClientApp", "ClientApp.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>`)
+	write(t, filepath.Join(root, "src", "EventBus", "EventBus.csproj"), `<Project Sdk="Microsoft.NET.Sdk"/>`)
+	write(t, filepath.Join(root, "src", "Shop.AppHost", "Shop.AppHost.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><PackageReference Include="Aspire.Hosting.AppHost"/></ItemGroup></Project>`)
+	write(t, filepath.Join(root, "src", "Basket.Checks", "Basket.Checks.csproj"), `<Project Sdk="MSTest.Sdk"/>`)
+	write(t, filepath.Join(root, "test", "telemetry", "package.json"), `{"name":"telemetry"}`)
+	write(t, filepath.Join(root, "e2e-tests", "package.json"), `{"name":"e2e"}`)
+	write(t, filepath.Join(root, "internal", "tools", "go.mod"), "module example.com/tools\n")
+	write(t, filepath.Join(root, "internal", "tools", "tools.go"), "//go:build tools\n\npackage tools\n")
+	write(t, filepath.Join(root, "libs", "entities", "pom.xml"), `<project><artifactId>entities</artifactId><packaging>jar</packaging></project>`)
+	write(t, filepath.Join(root, "svc", "auth", "pom.xml"), `<project><artifactId>auth</artifactId><packaging>war</packaging><dependencies><dependency><artifactId>entities</artifactId></dependency></dependencies></project>`)
+	write(t, filepath.Join(root, "svc", "auth", "Dockerfile"), "FROM acme/shop-base:latest\n")
+	write(t, filepath.Join(root, "utilities", "dockerbase", "Dockerfile"), "FROM tomcat:10\n")
+	write(t, filepath.Join(root, "utilities", "database", "Dockerfile"), "FROM mariadb:10\n")
+	write(t, filepath.Join(root, "utilities", "dockerbase", "pom.xml"), `<project><artifactId>dockerbase</artifactId><packaging>pom</packaging></project>`)
+	sc, err := New([]string{root}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, s := range sc.Services {
+		names = append(names, s.Name)
+	}
+	want := []string{"Basket.API", "ClientApp", "OrderProcessor", "auth", "database"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("services %v, want %v; kept out: %v", names, want, sc.NotServices)
+	}
+	if len(sc.NotServices) != 6 {
+		t.Errorf("not-services report: %v", sc.NotServices)
+	}
+}
+
+// A committed env file is read only as a plain file inside the repo, and
+// short secret keys are dropped with the long ones.
+func TestReadEnvFileStaysInRepo(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	outside := filepath.Join(base, "outside.env")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.MkdirAll(repo, 0o755))
+	must(os.WriteFile(outside, []byte("CACHE_URL=redis://cache:6379\n"), 0o644))
+	must(os.WriteFile(filepath.Join(repo, "app.env"), []byte("CACHE_URL=redis://cache:6379\nDB_PASS=hunter2\nREDIS_PWD=hunter3\n"), 0o644))
+	must(os.Symlink(outside, filepath.Join(repo, "link.env")))
+	for _, args := range [][]string{{"init", "-q"}, {"add", "app.env", "link.env"},
+		{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	ReadCommittedEnv = true
+	defer func() { ReadCommittedEnv = false }()
+	root := &Root{Path: repo}
+	s := &Scope{}
+
+	data, err := s.ReadEnvFile(File{Abs: filepath.Join(repo, "app.env"), Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "hunter") || !strings.Contains(string(data), "cache:6379") {
+		t.Errorf("committed env read wrong: %q", data)
+	}
+	if _, err := s.ReadEnvFile(File{Abs: filepath.Join(repo, "link.env"), Root: root}); err == nil {
+		t.Error("a committed symlink to a file outside the repo was read")
+	}
+	if _, err := s.ReadEnvFile(File{Abs: outside, Root: root}); err == nil {
+		t.Error("an env file outside the repo was read")
+	}
+	ReadCommittedEnv = false
+	if _, err := s.ReadEnvFile(File{Abs: filepath.Join(repo, "app.env"), Root: root}); err == nil {
+		t.Error("the env file was read with the flag off")
 	}
 }

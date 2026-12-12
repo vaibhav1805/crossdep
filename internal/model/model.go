@@ -37,8 +37,12 @@ const (
 	EdgeBroker   = "broker"
 	EdgeCode     = "code"    // a code-level link (call, import) across services
 	EdgeDepends  = "depends" // explicit "depends on" with no protocol (compose, annotation)
-	EdgeNetwork  = "network" // a host reference with no protocol
-	EdgeMention  = "mention" // named together in a ticket or page
+	// EdgeStartOrder is compose depends_on with nothing else saying the
+	// service calls the target: it only orders startup. Edges with no other
+	// kind are flagged start-order and left out of queries by default.
+	EdgeStartOrder = "start-order"
+	EdgeNetwork    = "network" // a host reference with no protocol
+	EdgeMention    = "mention" // named together in a ticket or page
 )
 
 // Node kinds.
