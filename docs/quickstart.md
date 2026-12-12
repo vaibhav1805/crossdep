@@ -21,8 +21,11 @@ crossdep version
 ```
 
 ```
-crossdep 0.1.0
+crossdep 0.2.1
 ```
+
+You'll see the release you installed. A binary built from a clone shows the
+version Go works out from its git tags, with `+dirty` if files were changed.
 
 Or download a binary for your platform from the project's GitHub Releases
 page and put it on your `PATH`.

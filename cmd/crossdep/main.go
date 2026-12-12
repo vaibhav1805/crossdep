@@ -23,6 +23,8 @@ import (
 )
 
 // version is set at release time by GoReleaser (-ldflags "-X main.version=...").
+// Builds without it, such as go install, take it from Go's build info; see
+// buildVersion.
 var version = "dev"
 
 const usage = `crossdep: cross-service dependency discovery
@@ -154,7 +156,7 @@ func run(args []string, out io.Writer) error {
 		fmt.Fprint(out, usage)
 		return nil
 	case "version":
-		fmt.Fprintln(out, "crossdep", version)
+		fmt.Fprintln(out, "crossdep", currentVersion())
 		return nil
 	}
 	switch cmd {
@@ -304,7 +306,7 @@ func run(args []string, out io.Writer) error {
 	case "mcp":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		return mcpserver.Run(ctx, st, version)
+		return mcpserver.Run(ctx, st, currentVersion())
 	}
 	return fmt.Errorf("unknown command %q\n\n%s", cmd, usage)
 }

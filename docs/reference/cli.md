@@ -658,7 +658,7 @@ must exist. See the [MCP reference](mcp.md).
 
 ```
 $ crossdep version
-crossdep 0.1.0
+crossdep 0.2.1
 ```
 
 ## help
