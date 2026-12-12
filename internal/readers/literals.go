@@ -64,6 +64,7 @@ func isTestPath(rel string) bool {
 
 func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 	b := &model.Batch{}
+	ix := newDeployIndex(ctx, sc)
 	// Names worth matching: each service's name and its aliases. Short plain
 	// words ("cart", "ad") count only in URL or host:port form, where they
 	// cannot be an ordinary string.
@@ -119,15 +120,20 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 		if (!proxy && !hasExt(f.Abs, codeExts...)) || isTestPath(f.Rel) {
 			continue
 		}
-		owner := sc.Owner(f.Abs)
-		if owner == nil {
-			continue
-		}
 		names := namesFor[f.Root]
 		if proxy {
+			// A proxy config belongs to the proxy it is mounted into or
+			// filed under (templates/nginx/nginx.conf), not to the tool
+			// folder that happens to hold it.
 			if data, err := sc.Read(f); err == nil {
-				b.Evidence = append(b.Evidence, proxyTargets(data, owner.Name, names, f)...)
+				for _, o := range ix.owners(sc, f) {
+					b.Evidence = append(b.Evidence, proxyTargets(data, o, ix.withCompose(f.Root, names), f)...)
+				}
 			}
+			continue
+		}
+		owner := sc.Owner(f.Abs)
+		if owner == nil {
 			continue
 		}
 		data, err := sc.Read(f)

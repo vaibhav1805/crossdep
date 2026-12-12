@@ -125,6 +125,7 @@ var genericDirs = map[string]bool{"src": true, "app": true, "service": true, "se
 
 // testDirs never become services of their own, though their files are still read.
 var testDirs = map[string]bool{"test": true, "tests": true, "spec": true, "specs": true, "e2e": true, "__tests__": true, "testdata": true, "fixtures": true, "integration-tests": true,
+	"loadtest": true, "loadtests": true, "load-test": true, "load-tests": true,
 	// generated code folders (protobuf stubs and the like) are part of their parent service
 	"genproto": true, "gen": true, "generated": true, "proto": true, "protos": true, "pb": true, "stubs": true}
 
@@ -260,6 +261,11 @@ func (s *Scope) walk(root *Root) error {
 	kinds := newModuleIndex(root.Path, candidates)
 	for dir, ms := range candidates {
 		if declared[dir] || underTestDir(root.Path, dir) {
+			continue
+		}
+		if underToolDir(root.Path, dir) {
+			rel, _ := filepath.Rel(root.Path, dir)
+			s.NotServices = append(s.NotServices, root.Name+"/"+filepath.ToSlash(rel)+": developer tool (under a tools folder)")
 			continue
 		}
 		if why := kinds.notAService(dir, ms); why != "" {

@@ -45,3 +45,27 @@ func TestLibraryCratesAndPackagesAreNotServices(t *testing.T) {
 		t.Errorf("reasons should be recorded: %v", sc.NotServices)
 	}
 }
+
+// Programs under tools/, fuzz/ and loadtest/ are run by developers, not
+// deployed; a package.json with no name, scripts or dependencies is a stub.
+func TestToolFoldersAndStubsAreNotServices(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "core", "Dockerfile"), "FROM x\n")
+	write(t, filepath.Join(root, "jobs", "Dockerfile"), "FROM x\n")
+	write(t, filepath.Join(root, "tools", "mockery", "Dockerfile"), "FROM x\n")
+	write(t, filepath.Join(root, "tools", "gen", "go.mod"), "module example.com/gen\n")
+	write(t, filepath.Join(root, "fuzz", "Cargo.toml"), "[package]\nname = \"fuzz\"\n\n[[bin]]\nname = \"f\"\n")
+	write(t, filepath.Join(root, "loadtest", "console", "package.json"), `{"name":"console","scripts":{"start":"node ."}}`)
+	write(t, filepath.Join(root, "build-utils", "package.json"), `{"type":"module"}`)
+	sc, err := New([]string{root}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range sc.Services {
+		got = append(got, s.Name)
+	}
+	if len(got) != 2 || got[0] != "core" || got[1] != "jobs" {
+		t.Errorf("services: %v (not services: %v)", got, sc.NotServices)
+	}
+}

@@ -2,6 +2,7 @@ package readers
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -133,54 +134,21 @@ type Compose struct{}
 
 func (Compose) Name() string { return "compose" }
 
-var composeFile = regexp.MustCompile(`^(docker-)?compose([-.].*)?\.ya?ml$`)
+var composeFile = regexp.MustCompile(`^(docker-)?compose([-.].*)?\.ya?ml(\.(jinja2?|j2))?$`)
 
 // testCompose matches compose files that start the stack for a test run
 // (docker-compose.test.yml, compose.e2e.yaml): their depends_on lists what a
 // test needs, not what the services call.
-var testCompose = regexp.MustCompile(`(?i)(^|[._-])(test|tests|e2e|ci|integration)([._-]|$)`)
+var testCompose = regexp.MustCompile(`(?i)(^|[._-])(test|tests|e2e|ci|integration|gcb|cloudbuild)([._-]|$)`)
 
 func (Compose) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 	b := &model.Batch{}
 	// First pass: every compose service of each repo and its kind, so an
 	// env key or depends_on in one compose file can name a service another
 	// file defines (compose.yaml and compose.observability.yaml).
-	project := map[*scope.Root]map[string]string{}
-	type doc struct {
-		f scope.File
-		n *yaml.Node
-	}
-	var docs []doc
-	for _, f := range sc.Files {
-		if ctx.Err() != nil {
-			return b, ctx.Err()
-		}
-		if base := filepath.Base(f.Abs); !composeFile.MatchString(base) || testCompose.MatchString(strings.TrimSuffix(strings.TrimSuffix(base, ".yml"), ".yaml")) || isTestConfig(f.Rel) {
-			continue
-		}
-		data, err := sc.Read(f)
-		if err != nil {
-			continue
-		}
-		for _, d := range decodeAll(data) {
-			docs = append(docs, doc{f, d})
-			if project[f.Root] == nil {
-				project[f.Root] = map[string]string{}
-			}
-			for _, kv := range mapPairs(mapGet(d, "services")) {
-				kind := imageKind(str(mapGet(kv[1], "image")))
-				if kind == "" {
-					kind = imageKind(kv[0].Value) // a built image named mysql is still MySQL
-				}
-				if kind == "" && mapGet(kv[1], "build") == nil {
-					kind = nameKind(kv[0].Value)
-				}
-				if kind == "" {
-					kind = model.KindService
-				}
-				project[f.Root][kv[0].Value] = kind
-			}
-		}
+	docs, project := composeDocs(ctx, sc)
+	if ctx.Err() != nil {
+		return b, ctx.Err()
 	}
 	for _, d := range docs {
 		if ctx.Err() != nil {
@@ -216,6 +184,19 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch, 
 			if s := folderServiceFor(sc, f.Root, name, str(mapGet(svc, "image"))); s != nil {
 				fact = model.ServiceFact{Name: s.Name, Kind: model.KindService, Origin: origin,
 					Aliases: []model.Alias{{Alias: name, Service: s.Name, Origin: origin, Strength: model.StrengthStrong}}}
+			}
+		}
+		// container_name: nginx on a service called proxy ties it to the
+		// nginx folder, and is a name other containers reach it by.
+		if cn := str(mapGet(svc, "container_name")); cn != "" && !strings.ContainsAny(cn, "${}") {
+			if fact.Name == name && ctxPath == "" {
+				if s := sc.ServiceByName(f.Root, cn); s != nil && resolve.Normalize(s.Name) != resolve.Normalize(name) {
+					fact = model.ServiceFact{Name: s.Name, Kind: model.KindService, Origin: origin,
+						Aliases: []model.Alias{{Alias: name, Service: s.Name, Origin: origin, Strength: model.StrengthStrong}}}
+				}
+			}
+			if resolve.Normalize(cn) != resolve.Normalize(fact.Name) {
+				fact.Aliases = append(fact.Aliases, model.Alias{Alias: cn, Service: fact.Name, Origin: origin, Strength: model.StrengthStrong})
 			}
 		}
 		if hn := str(mapGet(svc, "hostname")); hn != "" {
@@ -403,6 +384,10 @@ func folderServiceFor(sc *scope.Scope, root *scope.Root, name, image string) *sc
 			if resolve.Normalize(s.Name) == resolve.Normalize(base) && resolve.Normalize(s.Name) != resolve.Normalize(name) {
 				return s
 			}
+			// goharbor/harbor-db is the db folder of the harbor repo.
+			if rest, ok := strings.CutPrefix(resolve.Normalize(base), resolve.Normalize(root.Name)+"-"); ok && rest == resolve.Normalize(s.Name) && rest != resolve.Normalize(name) {
+				return s
+			}
 		}
 	}
 	var hit *scope.Service
@@ -531,28 +516,45 @@ type Config struct{}
 
 func (Config) Name() string { return "config" }
 
-var appConfig = regexp.MustCompile(`(?i)^(application|bootstrap|config|settings|appsettings)([-.][\w-]+)?\.(ya?ml|json|properties)$`)
+var appConfig = regexp.MustCompile(`(?i)^(application|bootstrap|config|settings|appsettings)([-.][\w-]+)?\.(ya?ml|json|properties|toml)$`)
+
+// envTemplateFile matches env files kept as templates for a config
+// generator (templates/core/env.jinja).
+var envTemplateFile = regexp.MustCompile(`(?i)(^|\.)env\.(jinja2?|j2|tmpl|tpl|template)$`)
+
+// isConfigToml reports a TOML file in a config folder (config/docker_compose.toml,
+// config/development.toml): Rust services keep one file per environment there.
+func isConfigToml(rel string) bool {
+	l := strings.ToLower(filepath.ToSlash(rel))
+	if !strings.HasSuffix(l, ".toml") {
+		return false
+	}
+	dir := filepath.Base(filepath.Dir(l))
+	return dir == "config" || dir == "configs" || dir == "conf"
+}
 
 func (Config) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 	b := &model.Batch{}
+	ix := newDeployIndex(ctx, sc)
 	for _, f := range sc.Files {
 		if ctx.Err() != nil {
 			return b, ctx.Err()
 		}
 		base := filepath.Base(f.Abs)
-		isEnv := !scope.IsSecretFile(base) && (strings.Contains(strings.ToLower(base), ".env") || strings.HasSuffix(strings.ToLower(base), ".env.example"))
+		isEnv := !scope.IsSecretFile(base) && (strings.Contains(strings.ToLower(base), ".env") || strings.HasSuffix(strings.ToLower(base), ".env.example") || envTemplateFile.MatchString(base))
+		isToml := strings.HasSuffix(strings.ToLower(base), ".toml")
 		if base == "Dockerfile" || strings.HasPrefix(base, "Dockerfile.") || strings.HasSuffix(base, ".Dockerfile") {
 			readDockerfileEnv(sc, f, b)
 			continue
 		}
-		if !isEnv && !appConfig.MatchString(base) {
+		if !isEnv && !appConfig.MatchString(base) && !isConfigToml(f.Rel) {
 			continue
 		}
 		if isTestConfig(f.Rel) { // test resources point at test doubles, not the deployed system
 			continue
 		}
-		owner := ownerName(sc, f)
-		if owner == "" {
+		owners := ix.owners(sc, f)
+		if len(owners) == 0 {
 			continue
 		}
 		data, err := sc.Read(f)
@@ -564,11 +566,37 @@ func (Config) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 		if isEnv {
 			conf, reader = confEnvExample, "config:env-template"
 		}
+		start := len(b.Evidence)
+		var groups []string // top-level key of each evidence row added for this file
 		emit := func(key, val string, line int) {
-			for _, t := range resolve.AnalyzeValue(key, val) {
-				b.Evidence = append(b.Evidence, model.Evidence{From: owner, To: t.Name, ToKind: t.ToKind, EdgeKind: t.EdgeKind,
-					Kind: model.Declared, Reader: reader, Source: relSource(f), Line: line, Commit: f.Root.Commit, Confidence: conf, Detail: t.Detail})
+			top, _, _ := strings.Cut(key, ".")
+			for _, owner := range owners {
+				for _, t := range resolve.AnalyzeValue(key, val) {
+					b.Evidence = append(b.Evidence, model.Evidence{From: owner, To: t.Name, ToKind: t.ToKind, EdgeKind: t.EdgeKind,
+						Kind: model.Declared, Reader: reader, Source: relSource(f), Line: line, Commit: f.Root.Commit, Confidence: conf, Detail: t.Detail})
+					groups = append(groups, top)
+				}
+				// REGISTRY_URL={{registry_url}}: the value is filled in by a
+				// generator, but the key names the service it points at.
+				if isEnv && templatedOnly.MatchString(strings.TrimSpace(val)) {
+					if t := keyTarget(key, ix.names[f.Root], owner); t != "" {
+						b.Evidence = append(b.Evidence, model.Evidence{From: owner, To: t, ToKind: ix.names[f.Root][t], EdgeKind: model.EdgeNetwork,
+							Kind: model.Declared, Reader: reader, Source: relSource(f), Line: line, Commit: f.Root.Commit, Confidence: confEnvName,
+							Detail: "env " + key + " names " + t + " (value filled in from a template)"})
+						groups = append(groups, top)
+					}
+				}
 			}
+		}
+		done := func() {
+			if n := dropCatalogues(b, start, groups, ix.names[f.Root]); n > 0 {
+				b.Notes = append(b.Notes, fmt.Sprintf("config: %s lists %d third-party endpoints in one table; they are not added as dependencies", relSource(f), n))
+			}
+		}
+		if isToml {
+			tomlLeaves(data, emit)
+			done()
+			continue
 		}
 		if isEnv || strings.HasSuffix(strings.ToLower(base), ".properties") {
 			for i, l := range scope.Lines(data) {
@@ -582,11 +610,13 @@ func (Config) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 					emit(strings.TrimSpace(k), strings.TrimSpace(v), i+1)
 				}
 			}
+			done()
 			continue
 		}
 		for _, doc := range decodeAll(data) {
 			leaves(doc, "", func(key string, v *yaml.Node) { emit(key, v.Value, v.Line) })
 		}
+		done()
 	}
 	return b, nil
 }
@@ -643,4 +673,49 @@ func readDockerfileEnv(sc *scope.Scope, f scope.File, b *model.Batch) {
 			}
 		}
 	}
+}
+
+// maxTableEndpoints is how many unknown hosts one config table may name
+// before it is read as a catalogue of third-party endpoints (hyperswitch's
+// [connectors] lists some 190 payment processors) rather than as the
+// services this one depends on.
+const maxTableEndpoints = 12
+
+// dropCatalogues removes, from the evidence added since start, the rows of
+// any top-level config table that names more than maxTableEndpoints hosts
+// which are not services of the repo. It returns how many hosts it dropped.
+func dropCatalogues(b *model.Batch, start int, groups []string, known map[string]string) int {
+	isKnown := func(to string) bool {
+		for n := range known {
+			if resolve.Normalize(n) == resolve.Normalize(to) {
+				return true
+			}
+		}
+		return false
+	}
+	unknown := map[string]map[string]bool{} // table -> unknown hosts
+	for i, e := range b.Evidence[start:] {
+		if strings.HasPrefix(e.To, "topic:") || e.EdgeKind == model.EdgeTopic || isKnown(e.To) {
+			continue
+		}
+		if unknown[groups[i]] == nil {
+			unknown[groups[i]] = map[string]bool{}
+		}
+		unknown[groups[i]][e.To] = true
+	}
+	dropped := 0
+	keep := b.Evidence[:start]
+	for i, e := range b.Evidence[start:] {
+		if hosts := unknown[groups[i]]; len(hosts) > maxTableEndpoints && hosts[e.To] {
+			continue
+		}
+		keep = append(keep, e)
+	}
+	for _, hosts := range unknown {
+		if len(hosts) > maxTableEndpoints {
+			dropped += len(hosts)
+		}
+	}
+	b.Evidence = keep
+	return dropped
 }

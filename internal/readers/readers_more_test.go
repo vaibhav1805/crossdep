@@ -357,7 +357,7 @@ func TestConfigFiles(t *testing.T) {
 		"gateway/src/main/resources/application.properties": "spring.datasource.url=jdbc:postgresql://pg-main:5432/app\nbroker.host: rabbit:5672\n",
 		"gateway/appsettings.json":                          `{"Kestrel":{"EndpointDefaults":{"Protocols":"Http2"}},"Logging":{"LogLevel":{"Default":"Information"}},"CartStore":{"connectionString":"redis-cart:6379"}}`,
 		"gateway/config.yaml":                               "upstreams:\n  inventory:\n    grpc_addr: inventory:50051\n  password: http://pwhost:1\n",
-		"gateway/settings.toml":                             "x = 'http://not-read:1'\n",
+		"gateway/settings.ini":                              "x = 'http://not-read:1'\n",
 		"gateway/.env":                                      "REAL=http://real-secret:1\n",
 	})
 	b := read(t, Config{}, sc)

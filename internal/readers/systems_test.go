@@ -1,6 +1,7 @@
 package readers
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/vaibhav1805/crossdep/internal/model"
@@ -111,5 +112,103 @@ func TestStoreFrontEndsAreServices(t *testing.T) {
 		if got := nameKind(name); got != want {
 			t.Errorf("nameKind(%s) = %q, want %q", name, got, want)
 		}
+	}
+}
+
+// Harbor generates its compose file and env files from Jinja templates kept
+// under prepare/templates/<service>/. The compose template is read, an env
+// template belongs to the service its folder is named after, a templated
+// value still names its target by key, and the nginx template is the
+// proxy's routing table.
+func TestTemplatedDeployment(t *testing.T) {
+	sc := setup(t, map[string]string{
+		"make/core/Dockerfile":    "FROM x\n",
+		"make/db/Dockerfile":      "FROM x\n",
+		"make/nginx/Dockerfile":   "FROM x\n",
+		"make/portal/Dockerfile":  "FROM x\n",
+		"make/prepare/Dockerfile": "FROM python\n",
+		"make/prepare/templates/docker_compose/docker-compose.yml.jinja": `services:
+  core:
+    image: goharbor/harbor-core:{{version}}
+    depends_on:
+      - registry
+{% if external_database == False %}
+      - postgresql
+{% endif %}
+  postgresql:
+    image: goharbor/harbor-db:{{version}}
+    container_name: harbor-db
+  registry:
+    image: goharbor/registry-photon:{{reg_version}}
+  proxy:
+    image: goharbor/nginx-photon:{{version}}
+    container_name: nginx
+    depends_on:
+      - core
+`,
+		"make/prepare/templates/core/env.jinja":         "REGISTRY_URL={{registry_url}}\nCORE_URL={{core_url}}\nPOSTGRESQL_HOST={{harbor_db_host}}\nLOG_LEVEL={{log_level}}\n",
+		"make/prepare/templates/nginx/nginx.conf.jinja": "upstream core {\n  server core:8080;\n}\nupstream portal {\n  server portal:8080;\n}\n",
+	})
+	root := sc.Roots[0].Name
+	sc.Roots[0].Name = "harbor" // the image prefix harbor- is the repo name
+	defer func() { sc.Roots[0].Name = root }()
+	got := links(t, Compose{}, sc)
+	wantLinks(t, got, "core->postgresql[depends]", "core->registry[start-order]", "nginx->core[start-order]")
+	got = links(t, Config{}, sc)
+	wantLinks(t, got, "core->registry[network]", "core->postgresql[network]")
+	got = links(t, CodeLiterals{}, sc)
+	wantLinks(t, got, "nginx->core[http]", "nginx->portal[http]")
+}
+
+// A config file mounted into a container and named on its command line
+// belongs to that service, and TOML config is read (juspay/hyperswitch).
+// A table that lists many third-party endpoints is not a dependency list.
+func TestMountedTomlConfig(t *testing.T) {
+	connectors := "[connectors]\n"
+	for _, c := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"} {
+		connectors += c + `.base_url = "https://api.` + c + `pay.com/"` + "\n"
+	}
+	sc := setup(t, map[string]string{
+		"docker-compose.yml": `services:
+  server:
+    image: acme/router
+    command: /local/bin/router -f /local/config/docker_compose.toml
+    volumes:
+      - ./config:/local/config
+  loki:
+    image: grafana/loki
+    volumes:
+      - ./config:/etc/loki
+  pg:
+    image: postgres:16
+  kafka0:
+    image: confluentinc/cp-kafka:7
+`,
+		"config/docker_compose.toml": `# comment
+[master_database]
+host = "pg"
+port = 5432
+
+[events.kafka]
+brokers = ["kafka0:29092"]
+
+[email.smtp]
+host = 'mailhog'
+` + connectors,
+		"config/development.toml": "[master_database]\nhost = \"devdb\"\n",
+	})
+	b := read(t, Config{}, sc)
+	for _, to := range []string{"pg", "kafka0", "mailhog"} {
+		if find(b, "server", to, "") == nil {
+			t.Errorf("missing server -> %s: %+v", to, b.Evidence)
+		}
+	}
+	for _, e := range b.Evidence {
+		if e.From == "loki" || strings.Contains(e.To, "pay.com") || e.To == "devdb" {
+			t.Errorf("unexpected evidence %s -> %s (%s)", e.From, e.To, e.Source)
+		}
+	}
+	if len(b.Notes) != 1 || !strings.Contains(b.Notes[0], "14 third-party endpoints") {
+		t.Errorf("notes: %v", b.Notes)
 	}
 }

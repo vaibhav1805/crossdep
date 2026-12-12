@@ -32,6 +32,26 @@ func underTestDir(root, dir string) bool {
 	return false
 }
 
+// toolDirs hold programs developers run by hand or in CI (code generators,
+// fuzzers, benchmarks, linters built as images): tools/, hack/, fuzz/,
+// benches/. They are not part of the running system.
+var toolDirs = map[string]bool{"tools": true, "hack": true, "fuzz": true, "benches": true, "benchmarks": true, "devservices": true, "devenv": true}
+
+// underToolDir reports a folder inside a tools directory at any depth below
+// the root (tools/mockery, relay/tools/bench-buffer).
+func underToolDir(root, dir string) bool {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == "." {
+		return false
+	}
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if toolDirs[strings.ToLower(part)] {
+			return true
+		}
+	}
+	return false
+}
+
 var (
 	mavenPackaging = regexp.MustCompile(`<packaging>\s*([a-z-]+)\s*</packaging>`)
 	mavenDepBlock  = regexp.MustCompile(`(?s)<dependency>(.*?)</dependency>`)
@@ -229,6 +249,8 @@ var runScripts = regexp.MustCompile(`^(start|serve|server|dev|develop|preview)([
 // another manifest stays a service, and so does a bare package.json.
 func notAJSService(manifest []byte) string {
 	var pkg struct {
+		Name    string                     `json:"name"`
+		Deps    map[string]json.RawMessage `json:"dependencies"`
 		Scripts map[string]json.RawMessage `json:"scripts"`
 		Bin     json.RawMessage            `json:"bin"`
 		Exports json.RawMessage            `json:"exports"`
@@ -240,6 +262,9 @@ func notAJSService(manifest []byte) string {
 		return ""
 	}
 	set := func(r json.RawMessage) bool { return len(r) > 0 && string(r) != "null" }
+	if pkg.Name == "" && len(pkg.Scripts) == 0 && len(pkg.Deps) == 0 && !set(pkg.Bin) {
+		return "package.json stub (no name, scripts or dependencies)"
+	}
 	if set(pkg.Bin) {
 		return ""
 	}
