@@ -73,7 +73,13 @@ func composeDocs(ctx context.Context, sc *scope.Scope) ([]composeDoc, map[*scope
 					kind = model.KindService
 				}
 				project[f.Root][kv[0].Value] = kind
-				for _, a := range networkAliases(kv[1]) {
+				names := networkAliases(kv[1])
+				for _, k := range []string{"hostname", "container_name"} {
+					if v := str(mapGet(kv[1], k)); v != "" && !strings.ContainsAny(v, "${}") {
+						names = append(names, v)
+					}
+				}
+				for _, a := range names {
 					if _, ok := project[f.Root][a]; !ok {
 						project[f.Root][a] = kind
 					}

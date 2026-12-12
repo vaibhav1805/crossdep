@@ -366,3 +366,121 @@ func TestMountedGatewayConfigAndDocumentedVars(t *testing.T) {
 	wantLinks(t, links(t, Compose{}, sc), "auth->db[database]", "rest->db[database]")
 	wantLinks(t, links(t, Config{}, sc), "api-gw->auth[network]")
 }
+
+// Appwrite: many services run one image, hosts are passed through with no
+// value and defaulted in code, profiles extend a base service, and Traefik
+// finds its backends by label.
+func TestSharedImageExtendsAndCodeDefaults(t *testing.T) {
+	sc := setup(t, map[string]string{
+		"acme/Dockerfile":    "FROM php\n",
+		"acme/composer.json": "{}\n",
+		"acme/docker-compose.yml": `services:
+  traefik:
+    image: traefik:3
+  acme:
+    image: acme-dev
+    build: .
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.acme.rule=PathPrefix(` + "`/`" + `)
+    depends_on:
+      - ${_APP_DB_HOST:-postgresql}
+    environment:
+      - _APP_DB_HOST
+      - _APP_BROWSER_HOST
+      - _APP_USAGE_DSN
+      - PUBLIC_URL=${PUBLIC_URL:-http://localhost:3000}
+  acme-worker:
+    image: acme-dev
+    entrypoint: worker
+    depends_on:
+      - redis
+    environment:
+      - _APP_EXECUTOR_HOST
+  acme-worker-stats:
+    extends:
+      service: acme-worker
+    entrypoint: worker-stats
+  postgresql:
+    image: postgres:16
+  redis:
+    image: redis:7
+  browser:
+    image: acme/browser:1
+  clickhouse:
+    image: clickhouse/clickhouse-server
+  executor:
+    image: runtimes/executor
+    hostname: exc1
+`,
+		"acme/app/init.php": `<?php
+$a = getEnv('_APP_BROWSER_HOST', 'http://browser:3000/v1');
+$vars = [
+    [
+        'name' => '_APP_EXECUTOR_HOST',
+        'description' => 'x',
+        'default' => 'http://exc1/v1',
+    ],
+    [
+        'name' => '_APP_USAGE_DSN',
+        'default' => 'http://user:pass@clickhouse:8123/db',
+    ],
+];
+$other = 'http://user:pass@clickhouse:8123/db';
+`,
+		"acme/src/lib.rs": "fn main() {}\n#[cfg(test)]\nmod tests {\n    fn t() { let _ = \"http://redis:6379\"; }\n}\n",
+	})
+	got := links(t, Compose{}, sc)
+	wantLinks(t, got,
+		"traefik->acme[http]",
+		"acme->postgresql[depends]",
+		"acme->browser[http]",
+		"acme->clickhouse[http]",
+		"acme-worker->redis[depends]",
+		"acme-worker->executor[http]",
+		"acme-worker-stats->redis[depends]",
+		"acme-worker-stats->executor[http]",
+	)
+	for _, l := range got {
+		if strings.HasPrefix(l, "acme->acme") || strings.Contains(l, "localhost") {
+			t.Errorf("unexpected link %s", l)
+		}
+	}
+	lit := links(t, CodeLiterals{}, sc)
+	wantLinks(t, lit, "acme->browser[http]", "acme->clickhouse[http]", "acme->exc1[http]")
+	for _, l := range lit {
+		if strings.Contains(l, "redis") {
+			t.Errorf("a Rust test module was read: %s", l)
+		}
+	}
+}
+
+// Bank of Anthos: a ConfigMap of one name in the main manifests and in a
+// variant build; each workload reads the one beside it.
+func TestConfigMapFromTheWorkloadsFolder(t *testing.T) {
+	cm := func(addr string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: api-config\ndata:\n  BALANCES_API_ADDR: \"" + addr + "\"\n"
+	}
+	dep := func(name string, env bool) string {
+		s := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\nspec:\n  template:\n    spec:\n      containers:\n        - name: c\n          image: x/" + name + "\n"
+		if env {
+			s += "          envFrom:\n            - configMapRef:\n                name: api-config\n"
+		}
+		return s
+	}
+	sc := setup(t, map[string]string{
+		"manifests/config.yaml":          cm("balancereader:8080"),
+		"manifests/frontend.yaml":        dep("frontend", true),
+		"manifests/balance.yaml":         dep("balancereader", false),
+		"manifests/monolith.yaml":        dep("monolith", false),
+		"src/monolith/config.yaml":       cm("monolith:8080"),
+		"src/frontend/k8s/frontend.yaml": dep("frontend", true),
+	})
+	got := links(t, Kubernetes{}, sc)
+	wantLinks(t, got, "frontend->balancereader[network]")
+	for _, l := range got {
+		if l == "frontend->monolith[network]" {
+			t.Errorf("read the variant's ConfigMap: %v", got)
+		}
+	}
+}

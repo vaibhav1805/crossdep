@@ -192,37 +192,41 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch, 
 		sort.Strings(names)
 		b.Notes = append(b.Notes, fmt.Sprintf("compose: %s leaves out %d services whose profile is not in the default COMPOSE_PROFILES (%s)", relSource(f), len(names), trimLit(strings.Join(names, ", "))))
 	}
+	applyExtends(doc)
+	primary := primaryServices(sc, f, origin, doc, off)
+	// Names of this file's own services: a default found in code counts
+	// only when it names one of them.
+	local := map[string]string{}
+	proxyName := ""
+	for _, kv := range mapPairs(mapGet(doc, "services")) {
+		if off[resolve.Normalize(kv[0].Value)] {
+			continue
+		}
+		local[kv[0].Value] = kv[0].Value
+		for _, k := range []string{"hostname", "container_name"} {
+			if v := str(mapGet(kv[1], k)); v != "" && !strings.ContainsAny(v, "${}") {
+				local[v] = kv[0].Value
+			}
+		}
+		img := str(mapGet(kv[1], "image"))
+		if i := strings.LastIndex(img, "/"); i >= 0 {
+			img = img[i+1:]
+		}
+		if strings.HasPrefix(img, "traefik") && proxyName == "" {
+			proxyName = kv[0].Value
+		}
+	}
 	for _, kv := range mapPairs(mapGet(doc, "services")) {
 		name, svc := kv[0].Value, kv[1]
 		if off[resolve.Normalize(name)] {
 			continue
 		}
-		fact := model.ServiceFact{Name: name, Kind: model.KindService, Origin: origin}
-		// build context ties the compose name to a source directory.
-		ctxPath := str(mapGet(svc, "build"))
-		if ctxPath == "" {
-			ctxPath = str(path(svc, "build", "context"))
-		}
-		if ctxPath != "" && !strings.Contains(ctxPath, "://") {
-			dir := filepath.Clean(filepath.Join(filepath.Dir(f.Abs), ctxPath))
-			if s := sc.ServiceByDir(dir); s != nil && resolve.Normalize(s.Name) != resolve.Normalize(name) {
-				fact = model.ServiceFact{Name: s.Name, Kind: model.KindService, Origin: origin,
-					Aliases: []model.Alias{{Alias: name, Service: s.Name, Origin: origin, Strength: model.StrengthStrong}}}
-			}
-		}
-		if ctxPath == "" && fact.Name == name {
-			if s := folderServiceFor(sc, f.Root, name, str(mapGet(svc, "image"))); s != nil {
-				fact = model.ServiceFact{Name: s.Name, Kind: model.KindService, Origin: origin,
-					Aliases: []model.Alias{{Alias: name, Service: s.Name, Origin: origin, Strength: model.StrengthStrong}}}
-			}
-		}
-		// An image published by another scanned repo joins this service
-		// to that repo's own service (image getsentry/relay -> repo relay).
-		if ctxPath == "" && fact.Name == name {
-			if s := sourceRepoService(sc, f.Root, str(mapGet(svc, "image"))); s != nil {
-				fact = model.ServiceFact{Name: s.Name, Kind: model.KindService, Origin: origin, Repo: s.Root.Name,
-					Aliases: []model.Alias{{Alias: name, Service: s.Root.Name + "/" + s.Name, Origin: origin, Strength: model.StrengthStrong}}}
-			}
+		fact, ctxPath := composeFact(sc, f, origin, name, svc)
+		// Several services run from one image (api, api-worker, api-clock):
+		// one of them is the source service, the rest are services of
+		// their own in this deployment.
+		if fact.Name != name && !primary[name] {
+			fact = model.ServiceFact{Name: name, Kind: model.KindService, Origin: origin}
 		}
 		// container_name: nginx on a service called proxy ties it to the
 		// nginx folder, and is a name other containers reach it by.
@@ -265,6 +269,10 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch, 
 		}
 		var depNames []string
 		for _, d := range depNodes {
+			// depends_on: [${DB_HOST:-postgresql}] names the default.
+			if strings.Contains(d.Value, "${") {
+				d.Value = strings.TrimSpace(resolve.ExpandDefaults(withVars(d.Value, vars)))
+			}
 			depNames = append(depNames, d.Value)
 		}
 		keys := envKeys(mapGet(svc, "environment"))
@@ -292,8 +300,26 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch, 
 			if v != "" && !interpOnly.MatchString(strings.TrimSpace(withVars(v, vars))) {
 				return // a literal value is analysed below
 			}
+			if d := strings.TrimSpace(resolve.ExpandDefaults(v)); d != "" && !strings.Contains(d, "$") {
+				return // ${API_URL:-http://localhost:3000}: the default is the value
+			}
 			if t := keyTarget(k, project, name); t != "" {
 				ev(from, t, project[t], model.EdgeNetwork, line, confEnvName, "env "+k+" names "+t+" (value set outside the repo)")
+				return
+			}
+			// Passed through with no value at all: the code's own default
+			// applies unless the operator overrides it
+			// (getEnv('_APP_BROWSER_HOST', 'http://appwrite-browser:3000/v1')),
+			// and counts when it names a service of this deployment.
+			if v != "" {
+				return
+			}
+			for _, d := range codeDefaults(sc, f.Root)[k] {
+				for _, t := range resolve.AnalyzeValue(addrKeyFor(k), d) {
+					if to := local[t.Name]; to != "" && to != name {
+						ev(from, to, project[to], t.EdgeKind, line, confEnvName, "env "+k+" passed through; the code default is "+trimLit(d))
+					}
+				}
 			}
 		}
 		for _, e := range seq(envNode) {
@@ -302,6 +328,38 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch, 
 		}
 		for _, kv := range mapPairs(envNode) {
 			passThrough(kv[0].Value, kv[1].Value, kv[1].Line)
+		}
+		// Traefik routes to every service that carries its router labels.
+		if proxyName != "" && proxyName != name {
+			routed, line := false, 0
+			lab := mapGet(svc, "labels")
+			for _, l := range seq(lab) {
+				k, v, _ := strings.Cut(l.Value, "=")
+				if strings.TrimSpace(k) == "traefik.enable" && strings.TrimSpace(v) == "false" {
+					routed, line = false, 0
+					break
+				}
+				if strings.HasPrefix(k, "traefik.http.routers.") || strings.HasPrefix(k, "traefik.http.services.") || strings.HasPrefix(k, "traefik.tcp.routers.") || strings.HasPrefix(k, "traefik.tcp.services.") {
+					if !routed {
+						routed, line = true, l.Line
+					}
+				}
+			}
+			for _, kv := range mapPairs(lab) {
+				k := kv[0].Value
+				if k == "traefik.enable" && kv[1].Value == "false" {
+					routed = false
+					break
+				}
+				if strings.HasPrefix(k, "traefik.http.routers.") || strings.HasPrefix(k, "traefik.http.services.") || strings.HasPrefix(k, "traefik.tcp.") {
+					if !routed {
+						routed, line = true, kv[0].Line
+					}
+				}
+			}
+			if routed {
+				ev(proxyName, name, model.KindService, model.EdgeHTTP, line, confCompose, "traefik router labels on "+name)
+			}
 		}
 		for _, l := range seq(mapGet(svc, "links")) {
 			ev(from, strings.Split(l.Value, ":")[0], model.KindService, model.EdgeDepends, l.Line, confCompose, "compose link")
@@ -994,7 +1052,12 @@ func sourceRepoService(sc *scope.Scope, root *scope.Root, image string) *scope.S
 			continue
 		}
 		top := sc.ServiceByDir(r.Path)
-		match := resolve.Normalize(r.Name) == base || publishes(r, owner+"/"+image[i+1:])
+		rn := resolve.Normalize(r.Name)
+		// getlago/api is the repo lago-api: the repo name ends in the
+		// image name and starts with (part of) the owner.
+		pre, isSuffix := strings.CutSuffix(rn, "-"+base)
+		byName := rn == base || isSuffix && len(pre) >= 3 && strings.Contains(resolve.Normalize(owner), pre)
+		match := byName || publishes(r, owner+"/"+image[i+1:])
 		if top != nil && !match {
 			match = resolve.Normalize(top.Name) == base
 			for _, a := range top.Aliases {
@@ -1022,6 +1085,9 @@ func sourceRepoService(sc *scope.Scope, root *scope.Root, image string) *scope.S
 		}
 		if s == nil {
 			continue
+		}
+		if byName {
+			return s // the name says so; a CI job elsewhere may build the same image for tests
 		}
 		if hit != nil && hit != s {
 			return nil // two repos claim the image
@@ -1186,6 +1252,12 @@ func publishes(r *scope.Root, image string) bool {
 		if strings.HasPrefix(t, "image:") || strings.Contains(ll, "github.com/") || strings.Contains(ll, "/repos/") {
 			continue
 		}
+		if rest := l[end:]; strings.HasPrefix(rest, ":ci") || strings.HasPrefix(rest, ":test") || strings.HasPrefix(rest, ":local") || strings.HasPrefix(rest, ":dev") {
+			continue // built for a test run, not released
+		}
+		if k, _, ok := strings.Cut(ll, ":"); ok && (strings.Contains(k, "image") || strings.Contains(k, "repository")) && !strings.Contains(k, " ") {
+			return true // REGISTRY_IMAGE: getlago/api, image-name: getlago/front
+		}
 		bare := !strings.ContainsAny(t, " \t=") // docker.io/supabase/storage-api:latest
 		if bare || strings.Contains(ll, "docker push") || strings.Contains(ll, "docker build") || strings.Contains(ll, "buildx build") ||
 			strings.Contains(ll, " -t ") || strings.Contains(ll, "tags:") || strings.Contains(ll, "images:") {
@@ -1238,4 +1310,231 @@ func fileOwners(rel string, project map[string]string) map[string]bool {
 		}
 	}
 	return out
+}
+
+// codeDefaults indexes, per repo, the defaults source code gives to
+// environment variables: getEnv('KEY', 'value'), os.getenv("KEY", "value"),
+// ENV.fetch("KEY", "value"), and declarations that list a name and its
+// default on nearby lines ('name' => 'KEY', ... 'default' => 'value').
+var (
+	codeDefaultMu    sync.Mutex
+	codeDefaultCache = map[*scope.Root]map[string][]string{}
+	envCallDefault   = regexp.MustCompile("[\"']([A-Z_][A-Z0-9_]{3,})[\"']\\s*,\\s*[\"']([^\"'\\s{}$]{2,})[\"']")
+	envDeclName      = regexp.MustCompile("[\"']?name[\"']?\\s*(?:=>|:|=)\\s*[\"']([A-Z_][A-Z0-9_]{3,})[\"']")
+	envDeclDefault   = regexp.MustCompile("[\"']?default[\"']?\\s*(?:=>|:|=)\\s*[\"']([^\"'\\s{}$]{2,})[\"']")
+)
+
+func codeDefaults(sc *scope.Scope, root *scope.Root) map[string][]string {
+	codeDefaultMu.Lock()
+	defer codeDefaultMu.Unlock()
+	if m, ok := codeDefaultCache[root]; ok {
+		return m
+	}
+	m := map[string][]string{}
+	add := func(k, v string) {
+		for _, have := range m[k] {
+			if have == v {
+				return
+			}
+		}
+		m[k] = append(m[k], v)
+	}
+	for _, f := range sc.Files {
+		if f.Root != root || !hasExt(f.Abs, codeExts...) || isTestPath(f.Rel) {
+			continue
+		}
+		data, err := sc.Read(f)
+		if err != nil || !bytes.Contains(data, []byte("_HOST")) && !bytes.Contains(data, []byte("_URL")) && !bytes.Contains(data, []byte("_ENDPOINT")) && !bytes.Contains(data, []byte("_ADDR")) {
+			continue
+		}
+		pending, left := "", 0
+		for _, line := range strings.Split(string(data), "\n") {
+			for _, mm := range envCallDefault.FindAllStringSubmatch(line, -1) {
+				if looseAddrKey(mm[1]) || strings.Contains(mm[2], "://") {
+					add(mm[1], mm[2])
+				}
+			}
+			if mm := envDeclName.FindStringSubmatch(line); mm != nil {
+				pending, left = mm[1], 8
+				continue
+			}
+			if left > 0 {
+				left--
+				if mm := envDeclDefault.FindStringSubmatch(line); mm != nil && (looseAddrKey(pending) || strings.Contains(mm[1], "://")) {
+					add(pending, mm[1])
+					left = 0
+				}
+			}
+		}
+	}
+	codeDefaultCache[root] = m
+	return m
+}
+
+// composeFact names the service a compose entry stands for: itself, or the
+// source service its build context or image points at.
+func composeFact(sc *scope.Scope, f scope.File, origin, name string, svc *yaml.Node) (model.ServiceFact, string) {
+	fact := model.ServiceFact{Name: name, Kind: model.KindService, Origin: origin}
+	// build context ties the compose name to a source directory.
+	ctxPath := str(mapGet(svc, "build"))
+	if ctxPath == "" {
+		ctxPath = str(path(svc, "build", "context"))
+	}
+	if ctxPath != "" && !strings.Contains(ctxPath, "://") {
+		dir := filepath.Clean(filepath.Join(filepath.Dir(f.Abs), ctxPath))
+		if s := sc.ServiceByDir(dir); s != nil && resolve.Normalize(s.Name) != resolve.Normalize(name) {
+			fact = model.ServiceFact{Name: s.Name, Kind: model.KindService, Origin: origin,
+				Aliases: []model.Alias{{Alias: name, Service: s.Name, Origin: origin, Strength: model.StrengthStrong}}}
+		}
+	}
+	if ctxPath == "" && fact.Name == name {
+		if s := folderServiceFor(sc, f.Root, name, str(mapGet(svc, "image"))); s != nil {
+			fact = model.ServiceFact{Name: s.Name, Kind: model.KindService, Origin: origin,
+				Aliases: []model.Alias{{Alias: name, Service: s.Name, Origin: origin, Strength: model.StrengthStrong}}}
+		}
+	}
+	// An image published by another scanned repo joins this service
+	// to that repo's own service (image getsentry/relay -> repo relay).
+	if ctxPath == "" && fact.Name == name {
+		if s := sourceRepoService(sc, f.Root, str(mapGet(svc, "image"))); s != nil {
+			fact = model.ServiceFact{Name: s.Name, Kind: model.KindService, Origin: origin, Repo: s.Root.Name,
+				Aliases: []model.Alias{{Alias: name, Service: s.Root.Name + "/" + s.Name, Origin: origin, Strength: model.StrengthStrong}}}
+		}
+	}
+	return fact, ctxPath
+}
+
+// primaryServices picks, among compose services that point at the same
+// source service, the one that is that service: the one of its name, else
+// of the image's name, else the shortest name with no command of its own.
+func primaryServices(sc *scope.Scope, f scope.File, origin string, doc *yaml.Node, off map[string]bool) map[string]bool {
+	type cand struct {
+		name string
+		svc  *yaml.Node
+	}
+	groups := map[string][]cand{}
+	for _, kv := range mapPairs(mapGet(doc, "services")) {
+		name, svc := kv[0].Value, kv[1]
+		if off[resolve.Normalize(name)] {
+			continue
+		}
+		if fact, _ := composeFact(sc, f, origin, name, svc); fact.Name != name {
+			key := fact.Repo + "/" + fact.Name
+			groups[key] = append(groups[key], cand{name, svc})
+		}
+	}
+	all := map[string]bool{}
+	for _, kv := range mapPairs(mapGet(doc, "services")) {
+		all[resolve.Normalize(kv[0].Value)] = true
+	}
+	out := map[string]bool{}
+	for key, list := range groups {
+		target := resolve.Normalize(key[strings.LastIndex(key, "/")+1:])
+		named := false
+		for _, c := range list {
+			named = named || resolve.Normalize(c.name) == target
+		}
+		if all[target] && !named {
+			continue // the service of that name is in this file, built from source
+		}
+		best, bestRank := "", 99
+		for _, c := range list {
+			img := str(mapGet(c.svc, "image"))
+			if i := strings.LastIndex(img, "/"); i >= 0 {
+				img = img[i+1:]
+			}
+			img, _, _ = strings.Cut(img, ":")
+			n := resolve.Normalize(c.name)
+			rank := 3
+			switch {
+			case len(list) == 1 || n == target:
+				rank = 0
+			case n == resolve.Normalize(img):
+				rank = 1
+			case mapGet(c.svc, "command") == nil && mapGet(c.svc, "entrypoint") == nil:
+				rank = 2
+			}
+			if rank < bestRank || rank == bestRank && (len(c.name) < len(best) || len(c.name) == len(best) && c.name < best) {
+				best, bestRank = c.name, rank
+			}
+		}
+		out[best] = true
+	}
+	return out
+}
+
+// looseAddrKey accepts keys that carry an address word anywhere
+// (_APP_DB_HOST_DOCUMENTSDB), for lookups that are checked against the
+// deployment's own service names afterwards.
+func looseAddrKey(k string) bool {
+	if resolve.IsAddressKey(k) {
+		return true
+	}
+	for _, p := range strings.FieldsFunc(strings.ToUpper(k), func(r rune) bool { return r == '_' || r == '-' || r == '.' }) {
+		switch p {
+		case "HOST", "URL", "URI", "ENDPOINT", "ADDR", "ADDRESS":
+			return true
+		}
+	}
+	return false
+}
+
+func addrKeyFor(k string) string {
+	if resolve.IsAddressKey(k) {
+		return k
+	}
+	return k + "_HOST"
+}
+
+// applyExtends copies into a service what it inherits from the service it
+// extends in the same file: keys it does not set, and the entries of
+// environment, depends_on and labels it adds to.
+func applyExtends(doc *yaml.Node) {
+	svcs := map[string]*yaml.Node{}
+	for _, kv := range mapPairs(mapGet(doc, "services")) {
+		svcs[kv[0].Value] = kv[1]
+	}
+	done := map[string]bool{}
+	var apply func(name string, depth int)
+	apply = func(name string, depth int) {
+		svc := svcs[name]
+		if svc == nil || done[name] || depth > 4 || svc.Kind != yaml.MappingNode {
+			return
+		}
+		done[name] = true
+		ext := mapGet(svc, "extends")
+		if ext == nil {
+			return
+		}
+		baseName := ext.Value
+		if ext.Kind == yaml.MappingNode {
+			if mapGet(ext, "file") != nil {
+				return
+			}
+			baseName = str(mapGet(ext, "service"))
+		}
+		base := svcs[baseName]
+		if base == nil || base == svc || base.Kind != yaml.MappingNode {
+			return
+		}
+		apply(baseName, depth+1)
+		for _, kv := range mapPairs(base) {
+			k := kv[0].Value
+			if k == "extends" || k == "container_name" || k == "hostname" || k == "ports" || k == "profiles" {
+				continue
+			}
+			own := mapGet(svc, k)
+			switch {
+			case own == nil:
+				svc.Content = append(svc.Content, kv[0], kv[1])
+			case (k == "environment" || k == "depends_on" || k == "labels") && own.Kind == kv[1].Kind && own.Kind != yaml.ScalarNode:
+				merged := *own
+				merged.Content = append(append([]*yaml.Node{}, kv[1].Content...), own.Content...)
+				*own = merged
+			}
+		}
+	}
+	for name := range svcs {
+		apply(name, 0)
+	}
 }

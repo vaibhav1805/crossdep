@@ -248,7 +248,16 @@ func (b *Builder) addBatch(batch *model.Batch) {
 				kind = model.KindService
 			}
 			b.ctx = b.factRepo(f)
-			id, _ = b.ensureService(f.Name, kind, f.Origin)
+			var how string
+			id, how = b.ensureService(f.Name, kind, f.Origin)
+			// Two names declared by the same kind of file are two
+			// services: compose "pdf" is not compose "pdf-worker", however
+			// alike they look. A guess only bridges kinds of sources (a
+			// Kubernetes "cart" and the folder cartservice).
+			if (how == "fuzzy" || how == "ambiguous") && b.declaredBy(id, f.Origin, f.Name) {
+				id = b.newID(f.Name)
+				b.addNode(id, kind, "", b.ctxRepo(), "", f.Origin)
+			}
 			b.ctx = ""
 		}
 		b.applyFact(f, id)
@@ -283,6 +292,22 @@ func (b *Builder) resolveFact(f model.ServiceFact) string {
 		}
 	}
 	return id
+}
+
+// declaredBy reports that a node already carries a name, other than name,
+// given by the same kind of source as origin (compose:, kubernetes:, helm:).
+func (b *Builder) declaredBy(id, origin, name string) bool {
+	kind, _, ok := strings.Cut(origin, ":")
+	if !ok {
+		return false
+	}
+	want := resolve.Normalize(name)
+	for alias, m := range b.aliases {
+		if row, ok := m[id]; ok && alias != want && strings.HasPrefix(row.origin, kind+":") && row.strength != model.StrengthFuzzy {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *Builder) deployedElsewhere(id string) bool {

@@ -109,3 +109,48 @@ func TestSameNameWithoutPointerStaysApart(t *testing.T) {
 		t.Errorf("want selfhosted/relay->kafka, got %s", got)
 	}
 }
+
+// getlago/api is the repo lago-api. The services that run its image under
+// other commands are services of their own, and a compose "pdf" is not
+// merged into a compose "pdf-worker" for looking alike.
+func TestSharedImageJoinsOnceAndKeepsWorkersApart(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, filepath.Join(dir, "lago"), map[string]string{
+		"docker-compose.yml": `services:
+  api:
+    image: getlago/api:v1
+    environment:
+      DATABASE_URL: postgresql://lago@db:5432/lago
+      LAGO_PDF_URL: http://pdf:3000
+  api-worker:
+    image: getlago/api:v1
+    command: ["./worker.sh"]
+    environment:
+      DATABASE_URL: postgresql://lago@db:5432/lago
+      LAGO_PDF_URL: http://pdf:3000
+  pdf-worker:
+    image: getlago/api:v1
+    command: ["./pdf.sh"]
+    environment:
+      DATABASE_URL: postgresql://lago@db:5432/lago
+  pdf:
+    image: acme/gotenberg:8
+  db:
+    image: postgres:16
+`,
+	})
+	writeTree(t, filepath.Join(dir, "lago-api"), map[string]string{
+		"Dockerfile": "FROM ruby\n",
+		"Gemfile":    "source 'https://rubygems.org'\n",
+	})
+	db := scanPaths(t, filepath.Join(dir, "lago"), filepath.Join(dir, "lago-api"))
+	got := " " + strings.Join(allEdges(t, db), " ") + " "
+	for _, want := range []string{"lago-api->db", "lago-api->pdf", "api-worker->db", "api-worker->pdf", "pdf-worker->db"} {
+		if !strings.Contains(got, " "+want+" ") {
+			t.Errorf("missing %s in%s", want, got)
+		}
+	}
+	if strings.Contains(got, " pdf->db ") || strings.Contains(got, "lago/api->") {
+		t.Errorf("services merged or left unjoined:%s", got)
+	}
+}

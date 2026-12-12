@@ -262,7 +262,7 @@ var selfNameKey = regexp.MustCompile(`(?i)cluster[_.-]?hostname$|(^|[_.-])node[_
 // (your-endpoint, xxx.eu-central-1.xxx.aws.tidbcloud.com).
 func placeholderHost(h string) bool {
 	h = strings.ToLower(h)
-	return strings.HasPrefix(h, "your-") || strings.HasPrefix(h, "replace-") || strings.HasPrefix(h, "your_") || strings.HasPrefix(h, "my-") && strings.Contains(h, ".") ||
+	return strings.HasPrefix(h, "your-") || strings.HasPrefix(h, "replace-") || strings.HasSuffix(h, "-ip-address") || strings.HasSuffix(h, "_ip_address") || strings.HasPrefix(h, "your_") || strings.HasPrefix(h, "my-") && strings.Contains(h, ".") ||
 		strings.Contains(h, "xxx") || h == "host" || h == "hostname" || h == "true" || h == "false" || h == "none" || h == "null"
 }
 

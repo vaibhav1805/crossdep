@@ -1,6 +1,7 @@
 package readers
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"regexp"
@@ -38,7 +39,7 @@ var quoted = regexp.MustCompile("\"([^\"\\\\\\n]{2,200})\"|'([^'\\\\\\n]{2,200})
 
 var envAddrName = regexp.MustCompile(`[A-Z][A-Z0-9_]*_(HOST|HOSTNAME|ADDR|ADDRESS|URL|URI|ENDPOINT|SERVICE|SVC)\b`)
 
-var urlHost = regexp.MustCompile(`^(?i)([a-z][a-z0-9+.-]*)://([a-z0-9][a-z0-9._-]*)(?::(\d{1,5}))?(?:[/?#].*)?$`)
+var urlHost = regexp.MustCompile(`^(?i)([a-z][a-z0-9+.-]*)://(?:[^/@\s]*@)?([a-z0-9][a-z0-9._-]*)(?::(\d{1,5}))?(?:[/?#].*)?$`)
 var hostPort = regexp.MustCompile(`^(?i)([a-z][a-z0-9._-]*):(\d{2,5})(?:/.*)?$`)
 
 // isTestPath reports test, mock and example code: a call written there shows
@@ -92,6 +93,15 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 			add(local[s.Root], k, s.Name)
 		}
 	}
+	deployOnly := map[*scope.Root]map[string]string{}
+	for r, m := range ix.names {
+		deployOnly[r] = map[string]string{}
+		for n := range m {
+			if k := resolve.Normalize(n); local[r][k] == "" && global[k] == "" {
+				deployOnly[r][k] = n
+			}
+		}
+	}
 	namesFor := map[*scope.Root]map[string]string{}
 	for _, r := range sc.Roots {
 		m := map[string]string{}
@@ -143,6 +153,12 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 		if err != nil || len(data) > maxLiteralFile {
 			continue
 		}
+		// Rust keeps unit tests at the foot of the file they test.
+		if strings.HasSuffix(f.Abs, ".rs") {
+			if i := bytes.Index(data, []byte("#[cfg(test)]")); i >= 0 {
+				data = data[:i]
+			}
+		}
 		files++
 		lines := splitLines(data)
 		for i, text := range lines {
@@ -178,6 +194,14 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 					m = local[f.Root]
 				}
 				svc := hostService(m, to)
+				toKind := model.KindService
+				if svc == "" && conf == confLiteralURL {
+					// A URL to a service the repo deploys but does not
+					// build (http://browser:3000, redis://cache:6379).
+					if n := resolve.Normalize(to); len(n) >= 4 && deployOnly[f.Root][n] != "" {
+						svc, toKind = deployOnly[f.Root][n], ix.names[f.Root][deployOnly[f.Root][n]]
+					}
+				}
 				if svc == "" || svc == owner.Name {
 					continue
 				}
@@ -200,7 +224,7 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 				}
 				seen[k] = true
 				hits++
-				b.Evidence = append(b.Evidence, model.Evidence{From: owner.Name, To: svc, ToKind: model.KindService, EdgeKind: edge,
+				b.Evidence = append(b.Evidence, model.Evidence{From: owner.Name, To: svc, ToKind: toKind, EdgeKind: edge,
 					Kind: model.Inferred, Reader: "code-literals", Source: relSource(f), Line: line, Commit: f.Root.Commit,
 					Confidence: conf, Detail: fmt.Sprintf("literal %q", trimLit(lit))})
 			}
