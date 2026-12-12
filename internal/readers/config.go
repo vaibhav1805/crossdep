@@ -45,8 +45,8 @@ func (Helm) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 			return b, ctx.Err()
 		}
 		chart, ok := charts[filepath.Dir(f.Abs)]
-		if !ok || !valuesFile.MatchString(filepath.Base(f.Abs)) {
-			continue
+		if !ok || !valuesFile.MatchString(filepath.Base(f.Abs)) || isTestConfig(f.Rel) {
+			continue // a chart under testdata/ is a fixture, not this system's deployment
 		}
 		data, err := sc.Read(f)
 		if err != nil {
@@ -155,7 +155,7 @@ func (Compose) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) 
 		if ctx.Err() != nil {
 			return b, ctx.Err()
 		}
-		if base := filepath.Base(f.Abs); !composeFile.MatchString(base) || testCompose.MatchString(strings.TrimSuffix(strings.TrimSuffix(base, ".yml"), ".yaml")) {
+		if base := filepath.Base(f.Abs); !composeFile.MatchString(base) || testCompose.MatchString(strings.TrimSuffix(strings.TrimSuffix(base, ".yml"), ".yaml")) || isTestConfig(f.Rel) {
 			continue
 		}
 		data, err := sc.Read(f)
@@ -490,6 +490,11 @@ func wordsMatch(deployed, folder string) bool {
 // nameKind guesses a kind from a compose service name such as valkey-cart or
 // orders-postgres, for images given only as ${VARIABLES}.
 func nameKind(name string) string {
+	// redis-insight, kafka-ui and opensearch-dashboards are front ends to
+	// the store, and redis-init is a one-off job: none of them is the store.
+	if toolSuffix.MatchString(name) {
+		return ""
+	}
 	for _, part := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
 		if k := imageKind(part); k != "" {
 			return k
@@ -497,6 +502,8 @@ func nameKind(name string) string {
 	}
 	return ""
 }
+
+var toolSuffix = regexp.MustCompile(`(?i)[-_.](ui|insight|dashboards?|admin|console|commander|exporter|init|setup|migrate|migrations?|backup|proxy|bouncer|operator)$`)
 
 func imageKind(img string) string {
 	base := strings.ToLower(img)
@@ -588,7 +595,7 @@ func (Config) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 // tests/, testdata/).
 func isTestConfig(rel string) bool {
 	l := "/" + strings.ToLower(rel)
-	for _, d := range []string{"/test/", "/tests/", "/testdata/", "/e2e/", "/__tests__/", "/it/resources/"} {
+	for _, d := range []string{"/test/", "/tests/", "/testdata/", "/e2e/", "/__tests__/", "/it/resources/", "/loadtest/", "/loadtests/", "/load-test/", "/load-tests/"} {
 		if strings.Contains(l, d) {
 			return true
 		}

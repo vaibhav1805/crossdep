@@ -164,9 +164,74 @@ func decodeAll(b []byte) []*yaml.Node {
 		if err := dec.Decode(&n); err != nil {
 			break
 		}
+		flattenYAML(&n, map[*yaml.Node]bool{}, 0)
 		out = append(out, &n)
 	}
 	return out
+}
+
+// flattenYAML resolves aliases (*name) and merge keys (<<: *name, <<: [*a, *b])
+// in place, so readers see the mapping a YAML loader would build. Compose
+// files keep shared depends_on and environment blocks in x-... anchors
+// (getsentry/self-hosted); without this those services look unconnected.
+// Keys written on the mapping itself win over merged ones, and earlier merge
+// sources win over later ones, as in the YAML merge key spec. Merged values
+// keep the line of the anchor they came from.
+func flattenYAML(n *yaml.Node, done map[*yaml.Node]bool, depth int) *yaml.Node {
+	if n == nil || depth > 64 {
+		return n
+	}
+	if n.Kind == yaml.AliasNode {
+		if n.Alias == nil {
+			return n
+		}
+		return flattenYAML(n.Alias, done, depth+1)
+	}
+	if done[n] {
+		return n
+	}
+	done[n] = true
+	switch n.Kind {
+	case yaml.DocumentNode, yaml.SequenceNode:
+		for i, c := range n.Content {
+			n.Content[i] = flattenYAML(c, done, depth+1)
+		}
+	case yaml.MappingNode:
+		var own, merged []*yaml.Node
+		have := map[string]bool{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], flattenYAML(n.Content[i+1], done, depth+1)
+			if k.Kind == yaml.ScalarNode && k.Value == "<<" && k.Tag != "!!str" {
+				srcs := []*yaml.Node{v}
+				if v != nil && v.Kind == yaml.SequenceNode {
+					srcs = v.Content
+				}
+				for _, src := range srcs {
+					if src == nil || src.Kind != yaml.MappingNode {
+						continue
+					}
+					merged = append(merged, src.Content...)
+				}
+				continue
+			}
+			own = append(own, k, v)
+			if k.Kind == yaml.ScalarNode {
+				have[k.Value] = true
+			}
+		}
+		for i := 0; i+1 < len(merged); i += 2 {
+			k := merged[i]
+			if k.Kind == yaml.ScalarNode {
+				if have[k.Value] {
+					continue
+				}
+				have[k.Value] = true
+			}
+			own = append(own, k, merged[i+1])
+		}
+		n.Content = own
+	}
+	return n
 }
 
 // Default returns the readers that work on scanned files alone.

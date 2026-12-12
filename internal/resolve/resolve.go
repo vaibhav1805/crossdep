@@ -356,7 +356,8 @@ var podOrdinal = regexp.MustCompile(`-\d+$`)
 
 func looksLikePublicTLD(s string) bool {
 	switch s {
-	case "com", "net", "org", "io", "dev", "ai", "co", "app", "cloud", "in", "uk", "de", "us", "eu":
+	case "com", "net", "org", "io", "dev", "ai", "co", "app", "cloud", "in", "uk", "de", "us", "eu",
+		"invalid", "example", "edu", "gov", "info", "me", "sh", "tech", "xyz":
 		return true
 	}
 	return false

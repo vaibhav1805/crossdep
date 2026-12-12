@@ -1,6 +1,8 @@
 package scope
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -149,6 +151,16 @@ func (ix *moduleIndex) notAService(dir string, ms []string) string {
 			}
 		}
 	}
+	if has(ms, "Cargo.toml") && !has(ms, "Dockerfile") {
+		if why := notARustService(dir, read("Cargo.toml")); why != "" {
+			return why
+		}
+	}
+	if has(ms, "package.json") && len(ms) == 1 {
+		if why := notAJSService(read("package.json")); why != "" {
+			return why
+		}
+	}
 	// A folder named ...base whose Dockerfile builds an image that other
 	// Dockerfiles here start FROM (teastore-base) is a base image.
 	if has(ms, "Dockerfile") && len(ix.baseImages) > 0 && isBaseName(filepath.Base(dir)) {
@@ -176,4 +188,68 @@ func isBaseName(name string) bool {
 		last = ws[len(ws)-2]
 	}
 	return last == "base" || last == "dockerbase" || last == "baseimage"
+}
+
+var (
+	cargoPackage = regexp.MustCompile(`(?m)^\s*\[package\]`)
+	cargoBin     = regexp.MustCompile(`(?m)^\s*\[\[bin\]\]`)
+)
+
+// notARustService tells Cargo crates that build no program apart from those
+// that do. A Cargo.toml with no [package] is a workspace root; a crate with
+// no src/main.rs, src/bin/ or [[bin]] target is a library other crates link
+// (relay-kafka, hyperswitch's api_models). Neither runs on its own.
+func notARustService(dir string, manifest []byte) string {
+	if len(manifest) == 0 {
+		return ""
+	}
+	if !cargoPackage.Match(manifest) {
+		return "Cargo workspace root"
+	}
+	if cargoBin.Match(manifest) {
+		return ""
+	}
+	for _, p := range []string{"src/main.rs", "src/bin"} {
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(p))); err == nil {
+			return ""
+		}
+	}
+	return "Rust library crate (no binary target)"
+}
+
+// runScripts are the package.json scripts that start a program.
+var runScripts = regexp.MustCompile(`^(start|serve|server|dev|develop|preview)([:._-].*)?$`)
+
+// notAJSService reports a package.json that describes a library and has
+// nothing to run: it is written for others to import (exports, types or
+// peerDependencies) and has no start, serve or dev script
+// and no bin. Such a folder (an ESLint plugin, an icon set, a shared
+// component package) is part of the app above it. Only folders whose single
+// build file is the package.json are judged; one with a Dockerfile or
+// another manifest stays a service, and so does a bare package.json.
+func notAJSService(manifest []byte) string {
+	var pkg struct {
+		Scripts map[string]json.RawMessage `json:"scripts"`
+		Bin     json.RawMessage            `json:"bin"`
+		Exports json.RawMessage            `json:"exports"`
+		Types   json.RawMessage            `json:"types"`
+		Typings json.RawMessage            `json:"typings"`
+		Peers   map[string]json.RawMessage `json:"peerDependencies"`
+	}
+	if len(manifest) == 0 || json.Unmarshal(manifest, &pkg) != nil {
+		return ""
+	}
+	set := func(r json.RawMessage) bool { return len(r) > 0 && string(r) != "null" }
+	if set(pkg.Bin) {
+		return ""
+	}
+	for name := range pkg.Scripts {
+		if runScripts.MatchString(name) {
+			return ""
+		}
+	}
+	if set(pkg.Exports) || set(pkg.Types) || set(pkg.Typings) || len(pkg.Peers) > 0 {
+		return "JS library package (nothing to run)"
+	}
+	return ""
 }

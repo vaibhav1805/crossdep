@@ -168,13 +168,7 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 				if conf != confLiteralURL {
 					m = local[f.Root]
 				}
-				svc := m[resolve.Normalize(to)]
-				if svc == "" {
-					// a host like ts-order-service.default.svc.cluster.local
-					if i := strings.IndexByte(to, '.'); i > 0 {
-						svc = m[resolve.Normalize(to[:i])]
-					}
-				}
+				svc := hostService(m, to)
 				if svc == "" || svc == owner.Name {
 					continue
 				}
@@ -242,12 +236,7 @@ func proxyTargets(data []byte, owner string, names map[string]string, f scope.Fi
 		if host == "" {
 			continue
 		}
-		svc := names[resolve.Normalize(host)]
-		if svc == "" {
-			if j := strings.IndexByte(host, '.'); j > 0 {
-				svc = names[resolve.Normalize(host[:j])]
-			}
-		}
+		svc := hostService(names, host)
 		if svc == "" || svc == owner || seen[svc] {
 			continue
 		}
@@ -264,4 +253,17 @@ func trimLit(s string) string {
 		return s[:80] + "…"
 	}
 	return s
+}
+
+// hostService finds the service a host names. A dotted host only falls back
+// to its first label when it is an in-cluster name (orders.shop.svc.cluster.local,
+// orders.shop): https://static.example.com and https://sentry.io are public
+// sites, not the services called static and sentry.
+func hostService(names map[string]string, host string) string {
+	for _, c := range resolve.HostCandidates(host) {
+		if svc := names[resolve.Normalize(c)]; svc != "" {
+			return svc
+		}
+	}
+	return ""
 }
