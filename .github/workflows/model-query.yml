@@ -126,7 +126,7 @@ jobs:
             echo '```'
             echo "## Code behind $top's edges"
             echo '```'
-            for to in $($CD deps "$top" --db rs.db --json | jq -r '.[]?.node // empty' 2>/dev/null); do
+            for to in $($CD deps "$top" --db rs.db --json | jq -r '.deps[]?.node // empty' 2>/dev/null); do
               $CD edge "$top" "$to" --code --db rs.db 2>&1 || true
               echo
             done
