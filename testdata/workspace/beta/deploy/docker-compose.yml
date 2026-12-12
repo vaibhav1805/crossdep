@@ -1,0 +1,13 @@
+services:
+  user:
+    image: beta/user:1.0
+    depends_on: [user-db, log-server]
+  user-db:
+    image: mongo:4
+  billing:
+    build: ../billing
+    depends_on: [redis]
+  redis:
+    image: redis:7
+  log-server:
+    image: beta/log-server:1.0

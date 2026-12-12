@@ -1,0 +1,10 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: load
+spec:
+  template:
+    spec:
+      containers:
+        - name: load
+          image: alpha/rs-load:latest

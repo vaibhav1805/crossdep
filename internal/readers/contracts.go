@@ -226,7 +226,9 @@ func readProto(sc *scope.Scope, f scope.File, data []byte, b *model.Batch) {
 		// declaring ten services). A service whose name matches a known service
 		// belongs to it; otherwise only a single-service file names its owner.
 		target := ""
-		if m := serviceByCompactName(sc, s.name); m != nil {
+		if m := serviceByCompactNameIn(sc, f.Root, s.name); m != nil {
+			target = m.Name
+		} else if m := serviceByCompactName(sc, s.name); m != nil {
 			target = m.Name
 		} else if len(svcs) == 1 {
 			target = owner
@@ -244,9 +246,18 @@ func readProto(sc *scope.Scope, f scope.File, data []byte, b *model.Batch) {
 
 // serviceByCompactName finds the one scope service whose compact name matches.
 func serviceByCompactName(sc *scope.Scope, name string) *scope.Service {
+	return serviceByCompactNameIn(sc, nil, name)
+}
+
+// serviceByCompactNameIn is serviceByCompactName limited to one repo (all
+// repos when root is nil).
+func serviceByCompactNameIn(sc *scope.Scope, root *scope.Root, name string) *scope.Service {
 	key := resolve.CompactKey(name)
 	var found *scope.Service
 	for _, svc := range sc.Services {
+		if root != nil && svc.Root != root {
+			continue
+		}
 		names := append([]string{svc.Name}, svc.Aliases...)
 		for _, n := range names {
 			if resolve.CompactKey(n) == key {

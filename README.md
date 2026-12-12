@@ -111,7 +111,7 @@ confidence combines the best row of each kind (`1 − Π(1 − cᵢ)`, capped at
 agreement between independent kinds raises confidence and ten copies of one config
 file do not. Flags mark where sources disagree (`undeclared`, `possibly-dead`,
 `retiring-mentioned`, `mentioned-only`, `unresolved-target`, `fuzzy-match`,
-`ambiguous-alias`, `no-known-producer`, `no-known-consumer`); `crossdep conflicts`
+`ambiguous-alias`, `cross-repo`, `no-known-producer`, `no-known-consumer`); `crossdep conflicts`
 lists them.
 
 **Two tiers.** Tier 1 is service-to-service edges. Tier 2 is the code behind each

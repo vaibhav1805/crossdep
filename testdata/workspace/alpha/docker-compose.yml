@@ -1,0 +1,14 @@
+services:
+  web:
+    build: ./web
+    depends_on: [user]
+    environment:
+      BILLING_URL: http://billing:8080
+  user:
+    build: ./user
+    depends_on: [redis]
+  redis:
+    image: redis:7
+  load:
+    build: ./load-gen
+    depends_on: [web]

@@ -25,25 +25,37 @@ type NodeInfo struct {
 
 // Resolve finds a node id for a user-typed name: exact alias, host forms, then fuzzy.
 func (s *Store) Resolve(name string) (string, error) {
+	// A node id wins outright: "robot-shop/user" names one node even where
+	// the bare "user" would match several.
+	var exact string
+	if err := s.DB.QueryRow(`SELECT id FROM nodes WHERE id=?`, resolve.Normalize(name)).Scan(&exact); err == nil {
+		return exact, nil
+	}
 	for _, c := range append(resolve.HostCandidates(name), "topic:"+name) {
 		rows, err := s.DB.Query(`SELECT node_id, strength FROM aliases WHERE alias=?`, resolve.Normalize(c))
 		if err != nil {
 			return "", err
 		}
 		best, rank := "", 0
-		var ids []string
+		var tied []string
 		for rows.Next() {
 			var id, st string
 			if err := rows.Scan(&id, &st); err != nil {
 				rows.Close()
 				return "", err
 			}
-			ids = append(ids, id)
-			if strengthRank[st] > rank || (strengthRank[st] == rank && id < best) {
-				best, rank = id, strengthRank[st]
+			switch r := strengthRank[st]; {
+			case r > rank:
+				best, rank, tied = id, r, []string{id}
+			case r == rank && id != best:
+				tied = append(tied, id)
 			}
 		}
 		rows.Close()
+		if len(tied) > 1 {
+			sort.Strings(tied)
+			return "", fmt.Errorf("%q matches several nodes: %s; name one of them", name, strings.Join(tied, ", "))
+		}
 		if best != "" {
 			return best, nil
 		}
@@ -349,7 +361,7 @@ func (s *Store) EdgeEvidence(from, to string) (*EdgeDetail, error) {
 
 // flagOrder ranks flags by how much a reader should care.
 var flagOrder = map[string]int{"undeclared": 0, "possibly-dead": 1, "retiring-mentioned": 2, "no-known-producer": 3, "no-known-consumer": 4,
-	"ambiguous-alias": 5, "unresolved-target": 6, "model-only": 7, "mentioned-only": 8, "fuzzy-match": 9}
+	"ambiguous-alias": 5, "unresolved-target": 6, "model-only": 7, "mentioned-only": 8, "fuzzy-match": 9, "cross-repo": 10}
 
 // Conflicts returns flagged edges, most important first. flag filters to one flag.
 func (s *Store) Conflicts(flag string) ([]Edge, error) {

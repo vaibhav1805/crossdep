@@ -207,7 +207,7 @@ edge, `code` is `null`; that is not an error.
 Edges where sources disagree or identity is unsure: `undeclared`,
 `possibly-dead`, `retiring-mentioned`, `no-known-producer`,
 `no-known-consumer`, `ambiguous-alias`, `unresolved-target`, `model-only`,
-`mentioned-only`, `fuzzy-match`. Most important first.
+`mentioned-only`, `fuzzy-match`, `cross-repo`. Most important first.
 
 | Input | Type | Required | Meaning |
 |---|---|---|---|

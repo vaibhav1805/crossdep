@@ -36,8 +36,9 @@ crossdep COMMAND [flags] [ARGS...]
 - **Names.** Any command that takes a SERVICE (or FROM/TO) accepts any name
   the node is known by: its id, a repo-qualified name (`repo/service`), a
   Kubernetes Service DNS name, a host, a gRPC service name, a manifest
-  name, or a topic name. Exact aliases are tried first, then a fuzzy match;
-  a fuzzy match that hits more than one node is an error that lists them.
+  name, or a topic name. A node id wins, then exact aliases, then a fuzzy match. A
+  name that equally fits more than one node (`user` when two repos have
+  one) is an error that lists them.
 - **Exit status.** `0` on success, including queries that find nothing
   (`deps x` prints `x: none found`, `conflicts` prints `no conflicts`).
   `1` on any error; the message goes to standard error prefixed with

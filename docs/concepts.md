@@ -48,9 +48,18 @@ When the layout is not obvious, put a `crossdep.yaml` at the top of the first
 scan root (or pass `--config`) to declare services, their paths and aliases,
 and globs to ignore. See `crossdep.example.yaml` in the repository.
 
-A node's id is its normalised name. When two repos each have a service with
-the same name, both ids are qualified with the repo: `shop/orders` and
-`platform/orders`.
+A node's id is its normalised name. When you scan several repos together,
+each repo's files speak about that repo's services first: a compose file in
+`platform` that says `orders` means `platform`'s orders, even if `shop` has
+an `orders` too. Names that more than one repo uses (often `redis` or
+`user`) get ids qualified with the repo, `shop/orders` and
+`platform/orders`; names that only one repo uses keep the plain id, so a
+workspace without clashes gets the same ids as scanning each repo alone.
+Only the target of a link can reach another repo's service, and such an
+edge carries the `cross-repo` flag. Compose files made for test runs
+(`docker-compose.test.yml`, `compose.e2e.yaml`, `-ci`, `-integration`) are
+skipped, and so is code under `example`, `examples`, `sample` and `samples`
+folders.
 
 ## Evidence rows
 
@@ -292,6 +301,7 @@ Flags mark edges where sources disagree or where identity is unsure.
 | `model-only` | the only reader behind the edge is `crossdeps-model` |
 | `mentioned-only` | the only evidence is mentions |
 | `fuzzy-match` | at least one row's names were matched fuzzily (and none ambiguously) |
+| `cross-repo` | the caller's repo has no service of that name, so the target is another scanned repo's service |
 
 `possibly-dead` needs runtime data: it is only set for callers that the
 `--observed` input covers.

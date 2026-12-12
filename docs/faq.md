@@ -129,15 +129,19 @@ crossdep scan ~/src/platform ~/src/payments ~/src/web --db estate.db
 
 Each service is named after its folder, and also gets its repo-qualified
 name (`payments/ledger`) and its manifest name as aliases. If two repos have
-a service with the same folder name, both are kept, under the
-repo-qualified name. In a monorepo, a folder that contains two or more
+a service with the same name, both are kept, under the repo-qualified name,
+and each repo's config and code resolve to its own one first. A bare name
+that several repos share (`crossdep deps user`) is an error that lists the
+qualified names to pick from. In a monorepo, a folder that contains two or more
 services is treated as a workspace, not a service. Test and generated-code
 folders (`tests`, `e2e`, `gen`, `genproto` and so on) are read but never
 become services.
 
 Cross-repo links are found the same way as in-repo links: by matching the
-names in config, contracts and code to the services found in all roots. So
-scan together the repos whose links you want to see.
+names in config, contracts and code to the services found in all roots,
+after the caller's own repo. They carry the `cross-repo` flag. A bare name
+in code (not an address) and a gRPC stub only match inside their own repo.
+So scan together the repos whose links you want to see.
 
 ## Do I need the model pass?
 
@@ -199,6 +203,7 @@ first:
 | `model-only` | only the model pass claims it |
 | `mentioned-only` | only a ticket or page says it exists |
 | `fuzzy-match` | the name join was approximate |
+| `cross-repo` | the link goes to a service in another scanned repo |
 
 `undeclared` and `possibly-dead` only appear when you pass runtime data with
 `--observed`. "No conflicts" on a scan without runtime data or tickets means

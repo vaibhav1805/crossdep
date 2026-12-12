@@ -41,8 +41,15 @@ var envAddrName = regexp.MustCompile(`[A-Z][A-Z0-9_]*_(HOST|HOSTNAME|ADDR|ADDRES
 var urlHost = regexp.MustCompile(`^(?i)([a-z][a-z0-9+.-]*)://([a-z0-9][a-z0-9._-]*)(?::(\d{1,5}))?(?:[/?#].*)?$`)
 var hostPort = regexp.MustCompile(`^(?i)([a-z][a-z0-9._-]*):(\d{2,5})(?:/.*)?$`)
 
+// isTestPath reports test, mock and example code: a call written there shows
+// how to use a service, not that a running service calls it.
 func isTestPath(rel string) bool {
 	l := "/" + strings.ToLower(rel)
+	for _, d := range []string{"/example/", "/examples/", "/sample/", "/samples/"} {
+		if strings.Contains(l, d) {
+			return true
+		}
+	}
 	return strings.Contains(l, "/test/") || strings.Contains(l, "/tests/") || strings.Contains(l, "/__tests__/") ||
 		strings.Contains(l, "_test.") || strings.Contains(l, ".test.") || strings.Contains(l, ".spec.") ||
 		strings.Contains(l, "/mock") || strings.Contains(l, "/testdata/") || strings.Contains(l, "/e2e/")
@@ -53,19 +60,42 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 	// Names worth matching: each service's name and its aliases. Short plain
 	// words ("cart", "ad") count only in URL or host:port form, where they
 	// cannot be an ordinary string.
-	names := map[string]string{} // normalized name -> service
+	// A name means the service of the same repo first: robot-shop's "user"
+	// in robot-shop code, sock-shop's in sock-shop code.
+	global := map[string]string{} // normalized name -> service ("" when shared)
+	local := map[*scope.Root]map[string]string{}
+	add := func(m map[string]string, k, svc string) {
+		if prev, ok := m[k]; ok && prev != svc {
+			m[k] = "" // two services share it: skip
+			return
+		}
+		m[k] = svc
+	}
 	for _, s := range sc.Services {
+		if local[s.Root] == nil {
+			local[s.Root] = map[string]string{}
+		}
 		for _, n := range append([]string{s.Name}, s.Aliases...) {
 			k := resolve.Normalize(n)
 			if k == "" {
 				continue
 			}
-			if prev, ok := names[k]; ok && prev != s.Name {
-				names[k] = "" // two services share it: skip
-				continue
-			}
-			names[k] = s.Name
+			add(global, k, s.Name)
+			add(local[s.Root], k, s.Name)
 		}
+	}
+	namesFor := map[*scope.Root]map[string]string{}
+	for _, r := range sc.Roots {
+		m := map[string]string{}
+		for k, v := range global {
+			m[k] = v
+		}
+		for k, v := range local[r] {
+			if _, clash := m[k]; !clash || v != "" {
+				m[k] = v
+			}
+		}
+		namesFor[r] = m
 	}
 	distinctive := func(n string) bool {
 		return len(n) >= 6 && strings.ContainsAny(n, "-_")
@@ -86,6 +116,7 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 		if owner == nil {
 			continue
 		}
+		names := namesFor[f.Root]
 		if proxy {
 			if data, err := sc.Read(f); err == nil {
 				b.Evidence = append(b.Evidence, proxyTargets(data, owner.Name, names, f)...)
@@ -124,11 +155,17 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 				} else {
 					continue
 				}
-				svc := names[resolve.Normalize(to)]
+				// A bare name only means a service of the same repo; an
+				// address (URL, host:port) may point at another repo's.
+				m := names
+				if conf != confLiteralURL {
+					m = local[f.Root]
+				}
+				svc := m[resolve.Normalize(to)]
 				if svc == "" {
 					// a host like ts-order-service.default.svc.cluster.local
 					if i := strings.IndexByte(to, '.'); i > 0 {
-						svc = names[resolve.Normalize(to[:i])]
+						svc = m[resolve.Normalize(to[:i])]
 					}
 				}
 				if svc == "" || svc == owner.Name {
