@@ -28,7 +28,7 @@ func (b *Builder) lookup(raw string, wantTopic, allowFuzzy bool) (string, string
 	}
 	ctx := b.ctx
 	tiers := []func(*node) bool{
-		func(n *node) bool { return n.repo == ctx },
+		func(n *node) bool { return n.repo == ctx || b.joined[ctx][n.id] },
 		func(n *node) bool { return n.repo == "" },
 	}
 	if b.cross {

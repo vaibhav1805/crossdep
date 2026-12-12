@@ -1,11 +1,15 @@
 package readers
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 
@@ -165,8 +169,34 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch, 
 		b.Evidence = append(b.Evidence, model.Evidence{From: from, To: to, ToKind: toKind, EdgeKind: edge, Kind: model.Declared,
 			Reader: "compose", Source: relSource(f), Line: line, Commit: f.Root.Commit, Confidence: conf, Detail: detail})
 	}
+	// Services behind a profile that the project's default COMPOSE_PROFILES
+	// leaves out (db_mysql next to db_postgres) are not part of the system
+	// as deployed: they get no node, and addresses naming them no link.
+	vars := exampleVars(sc, f)
+	off := inactiveServices(sc, f, doc)
+	if len(off) > 0 {
+		kept := b.Evidence
+		defer func() {
+			out := b.Evidence[:len(kept)]
+			for _, e := range b.Evidence[len(kept):] {
+				if !off[resolve.Normalize(e.To)] {
+					out = append(out, e)
+				}
+			}
+			b.Evidence = out
+		}()
+		var names []string
+		for n := range off {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		b.Notes = append(b.Notes, fmt.Sprintf("compose: %s leaves out %d services whose profile is not in the default COMPOSE_PROFILES (%s)", relSource(f), len(names), trimLit(strings.Join(names, ", "))))
+	}
 	for _, kv := range mapPairs(mapGet(doc, "services")) {
 		name, svc := kv[0].Value, kv[1]
+		if off[resolve.Normalize(name)] {
+			continue
+		}
 		fact := model.ServiceFact{Name: name, Kind: model.KindService, Origin: origin}
 		// build context ties the compose name to a source directory.
 		ctxPath := str(mapGet(svc, "build"))
@@ -186,6 +216,14 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch, 
 					Aliases: []model.Alias{{Alias: name, Service: s.Name, Origin: origin, Strength: model.StrengthStrong}}}
 			}
 		}
+		// An image published by another scanned repo joins this service
+		// to that repo's own service (image getsentry/relay -> repo relay).
+		if ctxPath == "" && fact.Name == name {
+			if s := sourceRepoService(sc, f.Root, str(mapGet(svc, "image"))); s != nil {
+				fact = model.ServiceFact{Name: s.Name, Kind: model.KindService, Origin: origin, Repo: s.Root.Name,
+					Aliases: []model.Alias{{Alias: name, Service: s.Root.Name + "/" + s.Name, Origin: origin, Strength: model.StrengthStrong}}}
+			}
+		}
 		// container_name: nginx on a service called proxy ties it to the
 		// nginx folder, and is a name other containers reach it by.
 		if cn := str(mapGet(svc, "container_name")); cn != "" && !strings.ContainsAny(cn, "${}") {
@@ -201,6 +239,9 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch, 
 		}
 		if hn := str(mapGet(svc, "hostname")); hn != "" {
 			fact.Aliases = append(fact.Aliases, model.Alias{Alias: hn, Service: fact.Name, Origin: origin, Strength: model.StrengthStrong})
+		}
+		for _, a := range networkAliases(svc) {
+			fact.Aliases = append(fact.Aliases, model.Alias{Alias: a, Service: fact.Name, Origin: origin, Strength: model.StrengthStrong})
 		}
 		if img := str(mapGet(svc, "image")); img != "" {
 			if k := imageKind(img); k != "" {
@@ -248,7 +289,7 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch, 
 		// service it points at when its prefix is a compose service name.
 		envNode := mapGet(svc, "environment")
 		passThrough := func(k, v string, line int) {
-			if v != "" && !interpOnly.MatchString(strings.TrimSpace(v)) {
+			if v != "" && !interpOnly.MatchString(strings.TrimSpace(withVars(v, vars))) {
 				return // a literal value is analysed below
 			}
 			if t := keyTarget(k, project, name); t != "" {
@@ -268,17 +309,173 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch, 
 		env := mapGet(svc, "environment")
 		for _, e := range seq(env) {
 			if k, v, ok := strings.Cut(e.Value, "="); ok {
-				for _, t := range resolve.AnalyzeValue(k, v) {
+				for _, t := range resolve.AnalyzeValue(k, withVars(v, vars)) {
 					ev(from, t.Name, t.ToKind, t.EdgeKind, e.Line, confCompose, t.Detail)
 				}
 			}
 		}
 		for _, kv := range mapPairs(env) {
-			for _, t := range resolve.AnalyzeValue(kv[0].Value, kv[1].Value) {
+			for _, t := range resolve.AnalyzeValue(kv[0].Value, withVars(kv[1].Value, vars)) {
 				ev(from, t.Name, t.ToKind, t.EdgeKind, kv[1].Line, confCompose, t.Detail)
 			}
 		}
+		// env_file: the file itself may hold secrets and is never opened,
+		// but the committed defaults next to it (api.env -> api.defaults,
+		// api.env.example) say which addresses the service is given.
+		for _, ef := range envFileDefaults(sc, f, svc) {
+			data, err := sc.Read(ef)
+			if err != nil {
+				continue
+			}
+			seen := map[string]bool{}
+			// In a *.defaults file a commented assignment documents the
+			// built-in default (# CODE_EXECUTION_ENDPOINT=http://sandbox:8194).
+			documented := strings.HasSuffix(ef.Rel, ".defaults")
+			// api-worker.defaults is the file of api and worker; another
+			// service that also loads it is not given those addresses to use.
+			if owners := fileOwners(ef.Rel, project); len(owners) > 0 && !owners[resolve.Normalize(name)] {
+				continue
+			}
+			for i, l := range strings.Split(string(data), "\n") {
+				l = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "export "))
+				commented := false
+				if documented && commentedAssign.MatchString(l) {
+					l, commented = strings.TrimSpace(strings.TrimPrefix(l, "#")), true
+				}
+				k, v, ok := strings.Cut(l, "=")
+				if !ok || strings.HasPrefix(l, "#") {
+					continue
+				}
+				if commented { // only when it names a service this file deploys
+					ts := resolve.AnalyzeValue(strings.TrimSpace(k), strings.TrimSpace(v))
+					if len(ts) != 1 || nameIn(project, ts[0].Name) == "" || off[resolve.Normalize(ts[0].Name)] {
+						continue
+					}
+				}
+				for _, t := range resolve.AnalyzeValue(strings.TrimSpace(k), strings.TrimSpace(v)) {
+					if resolve.Normalize(t.Name) == resolve.Normalize(name) || seen[t.Name+t.EdgeKind] {
+						continue
+					}
+					// One env file shared by several services: a key that
+					// starts with another service's name is that service's
+					// setting (NGINX_SOCKET_IO_UPSTREAM in the file api loads).
+					if o := keyOwner(k, project); o != "" && resolve.Normalize(o) != resolve.Normalize(name) && resolve.Normalize(o) != resolve.Normalize(t.Name) {
+						continue
+					}
+					seen[t.Name+t.EdgeKind] = true
+					b.Evidence = append(b.Evidence, model.Evidence{From: from, To: t.Name, ToKind: t.ToKind, EdgeKind: t.EdgeKind, Kind: model.Declared,
+						Reader: "compose", Source: relSource(ef), Line: i + 1, Commit: ef.Root.Commit, Confidence: confEnvExample,
+						Detail: t.Detail + " (defaults of an env_file of " + name + ")"})
+				}
+			}
+		}
 	}
+}
+
+// envFileDefaults returns the committed default or example files that stand
+// next to a compose service's env_file entries.
+func envFileDefaults(sc *scope.Scope, f scope.File, svc *yaml.Node) []scope.File {
+	var paths []string
+	n := mapGet(svc, "env_file")
+	if n == nil {
+		return nil
+	}
+	if n.Kind == yaml.ScalarNode {
+		paths = append(paths, n.Value)
+	}
+	for _, e := range seq(n) {
+		if e.Kind == yaml.ScalarNode {
+			paths = append(paths, e.Value)
+		} else if p := str(mapGet(e, "path")); p != "" {
+			paths = append(paths, p)
+		}
+	}
+	files := scopeFiles(sc)
+	var out []scope.File
+	seen := map[string]bool{}
+	for _, p := range paths {
+		if strings.ContainsAny(p, "${}") {
+			continue
+		}
+		abs := filepath.Clean(filepath.Join(filepath.Dir(f.Abs), p))
+		stem := strings.TrimSuffix(abs, ".env")
+		for _, c := range []string{abs, abs + ".example", abs + ".sample", abs + ".defaults", abs + ".template", abs + ".dist", stem + ".defaults", stem + ".env.defaults"} {
+			if ef, ok := files[c]; ok && !seen[c] && !scope.IsSecretFile(c) {
+				seen[c] = true
+				out = append(out, ef)
+			}
+		}
+	}
+	return out
+}
+
+var (
+	scopeFilesMu    sync.Mutex
+	scopeFilesCache = map[*scope.Scope]map[string]scope.File{}
+)
+
+// scopeFiles indexes a scope's files by absolute path.
+func scopeFiles(sc *scope.Scope) map[string]scope.File {
+	scopeFilesMu.Lock()
+	defer scopeFilesMu.Unlock()
+	if m, ok := scopeFilesCache[sc]; ok {
+		return m
+	}
+	m := make(map[string]scope.File, len(sc.Files))
+	for _, f := range sc.Files {
+		m[f.Abs] = f
+	}
+	scopeFilesCache = map[*scope.Scope]map[string]scope.File{sc: m}
+	return m
+}
+
+var commentedAssign = regexp.MustCompile(`^#\s?[A-Z][A-Z0-9_]*=\S+$`)
+
+var composeProfiles = regexp.MustCompile(`(?m)^\s*COMPOSE_PROFILES\s*=\s*"?([^"\n#]*)`)
+
+// inactiveServices returns the services of a compose file that the default
+// COMPOSE_PROFILES of the project (.env.example beside the file) leaves
+// out. With no such default, every service counts.
+func inactiveServices(sc *scope.Scope, f scope.File, doc *yaml.Node) map[string]bool {
+	files := scopeFiles(sc)
+	var active map[string]bool
+	for _, n := range []string{".env.example", "env.example", ".env.sample", ".env.template", ".env.defaults", ".env.dist"} {
+		ef, ok := files[filepath.Join(filepath.Dir(f.Abs), n)]
+		if !ok {
+			continue
+		}
+		data, err := sc.Read(ef)
+		if err != nil {
+			continue
+		}
+		if m := composeProfiles.FindSubmatch(data); m != nil {
+			active = map[string]bool{}
+			for _, p := range strings.Split(resolve.ExpandDefaults(string(m[1])), ",") {
+				if p = strings.TrimSpace(p); p != "" && !strings.ContainsAny(p, "${}") {
+					active[p] = true
+				}
+			}
+			break
+		}
+	}
+	if len(active) == 0 {
+		return nil
+	}
+	off := map[string]bool{}
+	for _, kv := range mapPairs(mapGet(doc, "services")) {
+		profs := seq(mapGet(kv[1], "profiles"))
+		if len(profs) == 0 {
+			continue
+		}
+		on := false
+		for _, p := range profs {
+			on = on || active[p.Value]
+		}
+		if !on {
+			off[resolve.Normalize(kv[0].Value)] = true
+		}
+	}
+	return off
 }
 
 // confStartOrder is the confidence of a depends_on link nothing else backs.
@@ -311,10 +508,22 @@ func keyTarget(key string, project map[string]string, self string) string {
 			hit = n
 		}
 	}
+	if hit == "" {
+		// WHITEBOARD_COLLAB_SERVER_URL_BASE: the key starts with the name.
+		for n := range project {
+			nn := resolve.Normalize(n)
+			if len(nn) >= 5 && nn != resolve.Normalize(self) && strings.HasPrefix(p, nn+"-") {
+				if hit != "" {
+					return ""
+				}
+				hit = n
+			}
+		}
+	}
 	return hit
 }
 
-var addrKeySuffix = regexp.MustCompile(`(?i)[_.-]+(addr|address|host|hostname|url|uri|endpoint|service|svc|server|servers|port|dsn|conn|connection|connection_string)$`)
+var addrKeySuffix = regexp.MustCompile(`(?i)[_.-]+(addr|address|host|hostname|url|uri|endpoint|service|svc|server|servers|port|dsn|conn|connection|connection_string|(url|uri)[_.-]base|base[_.-](url|uri))$`)
 
 // envKeys lists the variable names of a compose environment block.
 func envKeys(env *yaml.Node) []string {
@@ -369,6 +578,13 @@ func keyNaming(keys []string, target string, all []string) string {
 // (springcommunity/spring-petclinic-api-gateway), or exactly one folder name
 // ends in "-<compose name>" (spring-petclinic-api-gateway for api-gateway).
 func folderServiceFor(sc *scope.Scope, root *scope.Root, name, image string) *scope.Service {
+	// The compose name is the folder's own name when the service took its
+	// name from the folder above (dify/api is the service "dify").
+	for _, s := range sc.Services {
+		if s.Root == root && resolve.Normalize(filepath.Base(s.Path)) == resolve.Normalize(name) && resolve.Normalize(s.Name) != resolve.Normalize(name) && sc.ServiceByName(root, name) == nil {
+			return s
+		}
+	}
 	if image != "" {
 		base := image
 		if i := strings.LastIndexByte(base, '/'); i >= 0 {
@@ -547,8 +763,16 @@ func (Config) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 			readDockerfileEnv(sc, f, b)
 			continue
 		}
-		if !isEnv && !appConfig.MatchString(base) && !isConfigToml(f.Rel) {
+		lb := strings.ToLower(base)
+		if envDefaultFile(f.Rel) {
+			readEnvDefaults(sc, ix, f, b)
+		}
+		isMounted := !isEnv && ix.mounted(f) && (strings.HasSuffix(lb, ".yml") || strings.HasSuffix(lb, ".yaml") || strings.HasSuffix(lb, ".json") || isToml) && !composeFile.MatchString(base)
+		if !isEnv && !appConfig.MatchString(base) && !isConfigToml(f.Rel) && !isMounted {
 			continue
+		}
+		if isEnv && scope.UnderExampleDir(f.Root.Path, f.Abs) {
+			continue // a sample app's settings, not the system's
 		}
 		if isTestConfig(f.Rel) { // test resources point at test doubles, not the deployed system
 			continue
@@ -575,6 +799,16 @@ func (Config) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 					b.Evidence = append(b.Evidence, model.Evidence{From: owner, To: t.Name, ToKind: t.ToKind, EdgeKind: t.EdgeKind,
 						Kind: model.Declared, Reader: reader, Source: relSource(f), Line: line, Commit: f.Root.Commit, Confidence: conf, Detail: t.Detail})
 					groups = append(groups, top)
+				}
+				// address: auth in a config file mounted into a container:
+				// a bare word that is a service of the same deployment.
+				if isMounted && resolve.IsAddressKey(key) {
+					if t := nameIn(ix.names[f.Root], val); t != "" && resolve.Normalize(t) != resolve.Normalize(owner) {
+						b.Evidence = append(b.Evidence, model.Evidence{From: owner, To: t, ToKind: ix.names[f.Root][t], EdgeKind: model.EdgeNetwork,
+							Kind: model.Declared, Reader: reader, Source: relSource(f), Line: line, Commit: f.Root.Commit, Confidence: conf,
+							Detail: "address in " + key})
+						groups = append(groups, top)
+					}
 				}
 				// REGISTRY_URL={{registry_url}}: the value is filled in by a
 				// generator, but the key names the service it points at.
@@ -718,4 +952,290 @@ func dropCatalogues(b *model.Batch, start int, groups []string, known map[string
 	}
 	b.Evidence = keep
 	return dropped
+}
+
+var imageVar = regexp.MustCompile(`^\$\{?([A-Z][A-Z0-9_]*?)_IMAGE(?::?-[^}]*)?\}?$`)
+
+// sourceRepoService returns the service of another scanned repo that a
+// deployment file points at by image: the image has an owner
+// (getsentry/relay, ghcr.io/getsentry/relay:nightly) and its last part is
+// the name of another repo, or of the service at that repo's top. Repos
+// that merely share a service name are never joined this way.
+func sourceRepoService(sc *scope.Scope, root *scope.Root, image string) *scope.Service {
+	image = strings.TrimSpace(image)
+	// image: "$RELAY_IMAGE" (the value sits in .env, which is not read):
+	// the variable is named after the repo that publishes the image.
+	if m := imageVar.FindStringSubmatch(image); m != nil {
+		image = "var/" + strings.ToLower(m[1])
+	} else if i := strings.IndexAny(image, "$"); i >= 0 && !strings.Contains(image[:i], "/") {
+		return nil
+	}
+	if i := strings.LastIndexByte(image, '@'); i >= 0 {
+		image = image[:i]
+	}
+	if i := strings.LastIndexByte(image, ':'); i > strings.LastIndexByte(image, '/') {
+		image = image[:i]
+	}
+	i := strings.LastIndexByte(image, '/')
+	if i <= 0 || i == len(image)-1 {
+		return nil // no owner: postgres, redis
+	}
+	base := resolve.Normalize(image[i+1:])
+	if base == "" || strings.ContainsAny(base, "${}") {
+		return nil
+	}
+	owner := image[:i]
+	if j := strings.LastIndexByte(owner, '/'); j >= 0 {
+		owner = owner[j+1:] // ghcr.io/supabase/gotrue -> supabase
+	}
+	var hit *scope.Service
+	for _, r := range sc.Roots {
+		if r == root {
+			continue
+		}
+		top := sc.ServiceByDir(r.Path)
+		match := resolve.Normalize(r.Name) == base || publishes(r, owner+"/"+image[i+1:])
+		if top != nil && !match {
+			match = resolve.Normalize(top.Name) == base
+			for _, a := range top.Aliases {
+				match = match || resolve.Normalize(a) == base
+			}
+		}
+		if !match {
+			continue
+		}
+		s := top
+		if s == nil {
+			var in []*scope.Service
+			for _, c := range sc.Services {
+				if c.Root != r {
+					continue
+				}
+				in = append(in, c)
+				if n := resolve.Normalize(c.Name); n == base || n == resolve.Normalize(r.Name) {
+					s = c
+				}
+			}
+			if s == nil && len(in) == 1 {
+				s = in[0]
+			}
+		}
+		if s == nil {
+			continue
+		}
+		if hit != nil && hit != s {
+			return nil // two repos claim the image
+		}
+		hit = s
+	}
+	return hit
+}
+
+var envDefault = regexp.MustCompile(`\.Env\.([A-Z][A-Z0-9_]*)\s*\|\s*default\s+"([^"\n]+)"`)
+
+// envDefaultFile reports config templates that an image's entrypoint fills
+// from the environment (rootfs/defaults/jicofo.conf, *.tpl, *.tmpl).
+func envDefaultFile(rel string) bool {
+	l := "/" + strings.ToLower(rel)
+	if isTestConfig(rel) {
+		return false
+	}
+	for _, ext := range []string{".conf", ".cfg", ".properties", ".tpl", ".tmpl", ".template", ".lua", ".ini", ".hcl", ".json", ".js", ".yaml", ".yml", ".xml"} {
+		if strings.HasSuffix(l, ext) && (strings.Contains(l, "/rootfs/") || strings.Contains(l, "/defaults/") || strings.Contains(l, "/templates/") || ext == ".tpl" || ext == ".tmpl" || ext == ".template") {
+			return true
+		}
+	}
+	return false
+}
+
+// readEnvDefaults reads {{ .Env.XMPP_SERVER | default "xmpp.meet.jitsi" }}:
+// the address a service uses unless the environment says otherwise.
+func readEnvDefaults(sc *scope.Scope, ix *deployIndex, f scope.File, b *model.Batch) {
+	owners := ix.owners(sc, f)
+	if len(owners) == 0 {
+		return
+	}
+	data, err := sc.Read(f)
+	if err != nil || !bytes.Contains(data, []byte(".Env.")) {
+		return
+	}
+	seen := map[string]bool{}
+	for i, l := range strings.Split(string(data), "\n") {
+		for _, m := range envDefault.FindAllStringSubmatch(l, -1) {
+			for _, t := range resolve.AnalyzeValue(m[1], m[2]) {
+				for _, owner := range owners {
+					if seen[owner+t.Name] || resolve.Normalize(owner) == resolve.Normalize(t.Name) {
+						continue
+					}
+					seen[owner+t.Name] = true
+					b.Evidence = append(b.Evidence, model.Evidence{From: owner, To: t.Name, ToKind: t.ToKind, EdgeKind: t.EdgeKind, Kind: model.Declared,
+						Reader: "config", Source: relSource(f), Line: i + 1, Commit: f.Root.Commit, Confidence: confAppConfig,
+						Detail: "default of env " + m[1] + " in a config template"})
+				}
+			}
+		}
+	}
+}
+
+// nameIn returns the service that a bare word names exactly, or "".
+func nameIn(names map[string]string, val string) string {
+	val = strings.TrimSpace(val)
+	if val == "" || strings.ContainsAny(val, "/: ${}") {
+		return ""
+	}
+	for n := range names {
+		if resolve.Normalize(n) == resolve.Normalize(val) {
+			return n
+		}
+	}
+	return ""
+}
+
+var envAssign = regexp.MustCompile(`(?m)^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"?([^"\n#]*?)"?\s*(?:#.*)?$`)
+var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
+
+// exampleVars reads the variables a compose project documents in the
+// .env.example beside its compose file (POSTGRES_HOST=db). Secret-looking
+// keys are left out.
+func exampleVars(sc *scope.Scope, f scope.File) map[string]string {
+	files := scopeFiles(sc)
+	out := map[string]string{}
+	for _, n := range []string{".env.example", "env.example", ".env.sample", ".env.template", ".env.defaults", ".env.dist"} {
+		ef, ok := files[filepath.Join(filepath.Dir(f.Abs), n)]
+		if !ok {
+			continue
+		}
+		data, err := sc.Read(ef)
+		if err != nil {
+			continue
+		}
+		for _, m := range envAssign.FindAllStringSubmatch(string(data), -1) {
+			if _, dup := out[m[1]]; !dup && !resolve.IsSecretKey(m[1]) && m[2] != "" {
+				out[m[1]] = m[2]
+			}
+		}
+	}
+	return out
+}
+
+// withVars fills ${VAR} references that have no default from the
+// project's documented variables; unknown ones stay as they are.
+func withVars(v string, vars map[string]string) string {
+	if len(vars) == 0 || !strings.Contains(v, "$") {
+		return v
+	}
+	return envRef.ReplaceAllStringFunc(v, func(ref string) string {
+		name := strings.Trim(ref, "${}")
+		if val, ok := vars[name]; ok && !strings.Contains(val, "$") {
+			return val
+		}
+		if resolve.IsSecretKey(name) {
+			return "x" // postgres://user:${POSTGRES_PASSWORD}@db: only the host matters
+		}
+		return ref
+	})
+}
+
+var (
+	publishMu    sync.Mutex
+	publishCache = map[string]string{}
+)
+
+// publishes reports that a repo's own release files (CI workflows,
+// Makefile, goreleaser, top-level compose and Dockerfile) name the image
+// owner/name: the repo auth publishes supabase/gotrue.
+func publishes(r *scope.Root, image string) bool {
+	if image == "" || strings.HasPrefix(image, "var/") {
+		return false
+	}
+	publishMu.Lock()
+	text, ok := publishCache[r.Path]
+	if !ok {
+		var sb strings.Builder
+		pats := []string{".github/workflows/*.yml", ".github/workflows/*.yaml", "Makefile", "makefile", ".goreleaser.y*ml", ".gitlab-ci.yml", "justfile", "Justfile", "docker-bake.hcl"}
+		for _, pat := range pats {
+			ms, _ := filepath.Glob(filepath.Join(r.Path, pat))
+			for _, m := range ms {
+				if st, err := os.Stat(m); err != nil || st.IsDir() || st.Size() > 512<<10 {
+					continue
+				}
+				if data, err := os.ReadFile(m); err == nil {
+					sb.Write(data)
+					sb.WriteByte('\n')
+				}
+			}
+		}
+		text = sb.String()
+		publishCache[r.Path] = text
+	}
+	publishMu.Unlock()
+	// The image must be published, not just used: a list entry of its own
+	// (images: | supabase/gotrue), or on a build, tag or push line. A CI
+	// job that runs against image: supabase/postgres does not publish it.
+	for _, l := range strings.Split(text, "\n") {
+		i := strings.Index(l, image)
+		if i < 0 {
+			continue
+		}
+		end := i + len(image)
+		if (i > 0 && isNameByte(l[i-1])) || (end < len(l) && isNameByte(l[end])) {
+			continue
+		}
+		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "- "))
+		ll := strings.ToLower(l)
+		if strings.HasPrefix(t, "image:") || strings.Contains(ll, "github.com/") || strings.Contains(ll, "/repos/") {
+			continue
+		}
+		bare := !strings.ContainsAny(t, " \t=") // docker.io/supabase/storage-api:latest
+		if bare || strings.Contains(ll, "docker push") || strings.Contains(ll, "docker build") || strings.Contains(ll, "buildx build") ||
+			strings.Contains(ll, " -t ") || strings.Contains(ll, "tags:") || strings.Contains(ll, "images:") {
+			return true
+		}
+	}
+	return false
+}
+
+func isNameByte(c byte) bool {
+	return c == '-' || c == '_' || c == '.' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// keyOwner returns the compose service whose name starts an env key
+// (NGINX_PORT -> nginx, SSRF_PROXY_HTTP_URL -> ssrf_proxy), or "".
+func keyOwner(key string, project map[string]string) string {
+	k := resolve.Normalize(key)
+	best := ""
+	for n := range project {
+		nn := resolve.Normalize(n)
+		if len(nn) >= 3 && strings.HasPrefix(k, nn+"-") && len(nn) > len(resolve.Normalize(best)) {
+			best = n
+		}
+	}
+	return best
+}
+
+// fileOwners returns the compose services an env file is named after
+// (api-worker.defaults -> api, worker; ssrf-proxy.defaults -> ssrf_proxy),
+// normalised, or nothing when its name is not about services.
+func fileOwners(rel string, project map[string]string) map[string]bool {
+	stem := filepath.Base(rel)
+	for _, ext := range []string{".defaults", ".example", ".sample", ".template", ".dist", ".env"} {
+		stem = strings.TrimSuffix(stem, ext)
+	}
+	stem = resolve.Normalize(strings.TrimPrefix(stem, "."))
+	if stem == "" {
+		return nil
+	}
+	out := map[string]bool{}
+	for n := range project {
+		nn := resolve.Normalize(n)
+		if nn == stem {
+			return map[string]bool{nn: true}
+		}
+		for _, tok := range strings.Split(stem, "-") {
+			if tok == nn {
+				out[nn] = true
+			}
+		}
+	}
+	return out
 }

@@ -2,6 +2,7 @@ package scope
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -66,6 +67,30 @@ func TestToolFoldersAndStubsAreNotServices(t *testing.T) {
 		got = append(got, s.Name)
 	}
 	if len(got) != 2 || got[0] != "core" || got[1] != "jobs" {
+		t.Errorf("services: %v (not services: %v)", got, sc.NotServices)
+	}
+}
+
+// A folder built into an image from its own sources stays a service when
+// packages sit inside it; hidden and example folders are never services.
+func TestServiceWithPackagesInside(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "api", "Dockerfile"), "FROM python\n")
+	write(t, filepath.Join(root, "api", "pyproject.toml"), "[project]\nname = \"api\"\n")
+	write(t, filepath.Join(root, "api", "providers", "vdb-a", "pyproject.toml"), "[project]\nname = \"vdb-a\"\n")
+	write(t, filepath.Join(root, "api", "providers", "vdb-b", "pyproject.toml"), "[project]\nname = \"vdb-b\"\n")
+	write(t, filepath.Join(root, "web", "Dockerfile"), "FROM node\n")
+	write(t, filepath.Join(root, ".devcontainer", "Dockerfile"), "FROM x\n")
+	write(t, filepath.Join(root, "examples", "todo", "package.json"), `{"name":"todo","scripts":{"start":"next"}}`)
+	sc, err := New([]string{root}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range sc.Services {
+		got = append(got, filepath.Base(s.Path))
+	}
+	if strings.Join(got, ",") != "api,web" {
 		t.Errorf("services: %v (not services: %v)", got, sc.NotServices)
 	}
 }

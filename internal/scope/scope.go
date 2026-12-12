@@ -129,7 +129,7 @@ var testDirs = map[string]bool{"test": true, "tests": true, "spec": true, "specs
 	// generated code folders (protobuf stubs and the like) are part of their parent service
 	"genproto": true, "gen": true, "generated": true, "proto": true, "protos": true, "pb": true, "stubs": true}
 
-var markers = []string{"go.mod", "package.json", "pyproject.toml", "setup.py", "requirements.txt", "pom.xml", "build.gradle", "build.gradle.kts", "Cargo.toml", "Dockerfile", "Gemfile", "composer.json", "crossdep.service"}
+var markers = []string{"mix.exs", "go.mod", "package.json", "pyproject.toml", "setup.py", "requirements.txt", "pom.xml", "build.gradle", "build.gradle.kts", "Cargo.toml", "Dockerfile", "Gemfile", "composer.json", "crossdep.service"}
 
 // envTemplate matches env files that are meant to be committed without values.
 var envTemplate = regexp.MustCompile(`(?i)\.env\.(example|sample|template|dist|defaults)$|^(example|sample)\.env$`)
@@ -263,6 +263,15 @@ func (s *Scope) walk(root *Root) error {
 		if declared[dir] || underTestDir(root.Path, dir) {
 			continue
 		}
+		if rel, _ := filepath.Rel(root.Path, dir); hiddenDir(rel) {
+			s.NotServices = append(s.NotServices, root.Name+"/"+filepath.ToSlash(rel)+": tooling folder (hidden)")
+			continue
+		}
+		if underExampleDir(root.Path, dir) {
+			rel, _ := filepath.Rel(root.Path, dir)
+			s.NotServices = append(s.NotServices, root.Name+"/"+filepath.ToSlash(rel)+": example (under an examples folder)")
+			continue
+		}
 		if underToolDir(root.Path, dir) {
 			rel, _ := filepath.Rel(root.Path, dir)
 			s.NotServices = append(s.NotServices, root.Name+"/"+filepath.ToSlash(rel)+": developer tool (under a tools folder)")
@@ -295,13 +304,54 @@ func (s *Scope) finishServices() {
 				}
 			}
 		}
-		container := children >= 2
-		if !container && !sameNameInside(s.Services, a) {
+		// Unless it is built into an image itself from its own sources: a
+		// Dockerfile next to a language manifest (realtime: Dockerfile,
+		// mix.exs, with assets/ and .devcontainer/ below) is the service.
+		container := children >= 2 && !builtFromOwnSources(a)
+		if !container && !sameNameInside(s.Services, a) && !s.memberOf(a) {
 			keep = append(keep, a)
 		}
 	}
 	sort.Slice(keep, func(i, j int) bool { return keep[i].Path < keep[j].Path })
 	s.Services = keep
+}
+
+// memberOf reports a folder with a manifest but no Dockerfile that sits
+// inside a service built from its own sources: a workspace member or
+// plug-in package of that service (api/providers/vdb/vdb-milvus inside
+// api, assets/ inside a Phoenix app), not a service of its own.
+func (s *Scope) memberOf(a *Service) bool {
+	if a.Declared {
+		return false
+	}
+	for _, m := range a.Markers {
+		if m == "Dockerfile" {
+			return false
+		}
+	}
+	for _, b := range s.Services {
+		if b != a && strings.HasPrefix(a.Path, b.Path+string(filepath.Separator)) && builtFromOwnSources(b) {
+			rel, _ := filepath.Rel(b.Root.Path, a.Path)
+			s.NotServices = append(s.NotServices, b.Root.Name+"/"+filepath.ToSlash(rel)+": package inside the "+b.Name+" service")
+			return true
+		}
+	}
+	return false
+}
+
+// builtFromOwnSources reports a folder with a Dockerfile and a manifest
+// that is not just a JavaScript workspace file.
+func builtFromOwnSources(a *Service) bool {
+	docker, own := false, false
+	for _, m := range a.Markers {
+		switch m {
+		case "Dockerfile":
+			docker = true
+		case "mix.exs", "go.mod", "pyproject.toml", "setup.py", "requirements.txt", "Gemfile", "composer.json":
+			own = true
+		}
+	}
+	return docker && own
 }
 
 // sameNameInside reports a folder that takes its name from a service folder

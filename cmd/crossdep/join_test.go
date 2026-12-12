@@ -1,0 +1,111 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/vaibhav1805/crossdep/internal/store"
+)
+
+func writeTree(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for p, s := range files {
+		full := filepath.Join(root, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func allEdges(t *testing.T, db string) []string {
+	t.Helper()
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rows, err := st.DB.Query(`SELECT from_id, to_id FROM edges`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var a, b string
+		_ = rows.Scan(&a, &b)
+		out = append(out, a+"->"+b)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// A deployment repo's service is the source repo's service only when a
+// deployment file points at that repo: by the image it publishes
+// (acme/relay, acme/gotrue from the auth repo's release workflow) or by a
+// variable named after it ($RELAY_IMAGE). The source repo's own compose
+// file, which runs it alone for development, then adds nothing.
+func TestDeploymentJoinsSourceRepoByImage(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, filepath.Join(dir, "selfhosted"), map[string]string{
+		"docker-compose.yml": `services:
+  relay:
+    image: "$RELAY_IMAGE"
+    environment:
+      KAFKA_URL: kafka://kafka:9092
+  auth:
+    image: acme/gotrue:v2
+    environment:
+      DB_HOST: db
+  kafka:
+    image: confluentinc/cp-kafka:7
+  db:
+    image: postgres:16
+`,
+	})
+	writeTree(t, filepath.Join(dir, "relay"), map[string]string{
+		"Dockerfile":         "FROM rust\n",
+		"Cargo.toml":         "[package]\nname = \"relay\"\n",
+		"src/main.rs":        "fn main() {}\n",
+		"docker-compose.yml": "services:\n  relay:\n    build: .\n    environment:\n      KAFKA_URL: kafka://devkafka:9092\n  devkafka:\n    image: confluentinc/cp-kafka:7\n",
+	})
+	writeTree(t, filepath.Join(dir, "auth"), map[string]string{
+		"Dockerfile":                    "FROM golang\n",
+		"go.mod":                        "module github.com/acme/auth\n",
+		".github/workflows/publish.yml": "jobs:\n  publish:\n    steps:\n      - with:\n          images: |\n            acme/gotrue\n            ghcr.io/acme/gotrue\n",
+	})
+	db := scanPaths(t, filepath.Join(dir, "selfhosted"), filepath.Join(dir, "relay"), filepath.Join(dir, "auth"))
+	got := strings.Join(allEdges(t, db), " ")
+	for _, want := range []string{"relay->kafka", "auth->db"} {
+		if !strings.Contains(" "+got+" ", " "+want+" ") {
+			t.Errorf("missing %s in %s", want, got)
+		}
+	}
+	for _, bad := range []string{"selfhosted/relay", "selfhosted/auth", "devkafka"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("unexpected %s in %s", bad, got)
+		}
+	}
+}
+
+// With no such pointer, services of the same name in two repos stay apart.
+func TestSameNameWithoutPointerStaysApart(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, filepath.Join(dir, "selfhosted"), map[string]string{
+		"docker-compose.yml": "services:\n  relay:\n    image: relay-local\n    environment:\n      KAFKA_URL: kafka://kafka:9092\n  kafka:\n    image: confluentinc/cp-kafka:7\n",
+	})
+	writeTree(t, filepath.Join(dir, "other"), map[string]string{
+		"relay/Dockerfile": "FROM rust\n",
+		"api/Dockerfile":   "FROM rust\n",
+	})
+	db := scanPaths(t, filepath.Join(dir, "selfhosted"), filepath.Join(dir, "other"))
+	got := strings.Join(allEdges(t, db), " ")
+	if !strings.Contains(got, "selfhosted/relay->kafka") {
+		t.Errorf("want selfhosted/relay->kafka, got %s", got)
+	}
+}

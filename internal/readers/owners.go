@@ -1,6 +1,7 @@
 package readers
 
 import (
+	"bytes"
 	"context"
 	"path/filepath"
 	"regexp"
@@ -31,7 +32,8 @@ func composeDocs(ctx context.Context, sc *scope.Scope) ([]composeDoc, map[*scope
 			return docs, project
 		}
 		base := filepath.Base(f.Abs)
-		if !composeFile.MatchString(base) || isTestConfig(f.Rel) {
+		named := composeFile.MatchString(base)
+		if isTestConfig(f.Rel) || !named && !overlayCandidate(f) {
 			continue
 		}
 		stem := base
@@ -45,10 +47,16 @@ func composeDocs(ctx context.Context, sc *scope.Scope) ([]composeDoc, map[*scope
 		if err != nil {
 			continue
 		}
+		if !named && !(bytes.Contains(data, []byte("services:")) && (bytes.Contains(data, []byte("image:")) || bytes.Contains(data, []byte("build:")))) {
+			continue
+		}
 		if isTemplated(base) {
 			data = stripTemplate(data)
 		}
 		for _, d := range decodeAll(data) {
+			if !named && !looksLikeCompose(d) {
+				continue
+			}
 			docs = append(docs, composeDoc{f, d})
 			if project[f.Root] == nil {
 				project[f.Root] = map[string]string{}
@@ -65,10 +73,59 @@ func composeDocs(ctx context.Context, sc *scope.Scope) ([]composeDoc, map[*scope
 					kind = model.KindService
 				}
 				project[f.Root][kv[0].Value] = kind
+				for _, a := range networkAliases(kv[1]) {
+					if _, ok := project[f.Root][a]; !ok {
+						project[f.Root][a] = kind
+					}
+				}
 			}
 		}
 	}
 	return docs, project
+}
+
+// overlayCandidate reports a YAML file near the top of a repo that may be a
+// compose overlay under its own name (jigasi.yml, etherpad.yml next to
+// docker-compose.yml); looksLikeCompose then decides by content.
+func overlayCandidate(f scope.File) bool {
+	l := strings.ToLower(f.Rel)
+	if !strings.HasSuffix(l, ".yml") && !strings.HasSuffix(l, ".yaml") {
+		return false
+	}
+	return strings.Count(filepath.ToSlash(f.Rel), "/") <= 2
+}
+
+// looksLikeCompose reports a document whose top level has services, each a
+// mapping with an image or a build, and no Kubernetes or CI keys.
+func looksLikeCompose(d *yaml.Node) bool {
+	if mapGet(d, "apiVersion") != nil || mapGet(d, "kind") != nil || mapGet(d, "jobs") != nil || mapGet(d, "stages") != nil {
+		return false
+	}
+	svcs := mapPairs(mapGet(d, "services"))
+	if len(svcs) == 0 {
+		return false
+	}
+	for _, kv := range svcs {
+		if kv[1].Kind != yaml.MappingNode || (mapGet(kv[1], "image") == nil && mapGet(kv[1], "build") == nil && mapGet(kv[1], "extends") == nil) {
+			return false
+		}
+	}
+	return true
+}
+
+// networkAliases returns the extra names a compose service answers to on
+// its networks (aliases: [xmpp.meet.jitsi]), with ${VAR:-default} resolved.
+func networkAliases(svc *yaml.Node) []string {
+	var out []string
+	for _, net := range mapPairs(mapGet(svc, "networks")) {
+		for _, a := range seq(mapGet(net[1], "aliases")) {
+			v := resolve.ExpandDefaults(strings.TrimSpace(a.Value))
+			if v != "" && !strings.ContainsAny(v, "${}") {
+				out = append(out, v)
+			}
+		}
+	}
+	return out
 }
 
 func isTemplated(base string) bool {
@@ -104,10 +161,11 @@ type deployIndex struct {
 	names  map[*scope.Root]map[string]string // repo -> service name (scope or compose) -> kind
 	mounts map[string][]string               // absolute host path -> compose services that mount it
 	named  map[string][]string               // host file -> compose services whose command names it
+	conf   map[string]bool                   // mounted host paths whose target is a config location (/etc/..., .../conf)
 }
 
 func newDeployIndex(ctx context.Context, sc *scope.Scope) *deployIndex {
-	ix := &deployIndex{names: map[*scope.Root]map[string]string{}, mounts: map[string][]string{}, named: map[string][]string{}}
+	ix := &deployIndex{names: map[*scope.Root]map[string]string{}, mounts: map[string][]string{}, named: map[string][]string{}, conf: map[string]bool{}}
 	docs, project := composeDocs(ctx, sc)
 	for _, r := range sc.Roots {
 		ix.names[r] = map[string]string{}
@@ -142,6 +200,9 @@ func newDeployIndex(ctx context.Context, sc *scope.Scope) *deployIndex {
 				}
 				if !containsStr(ix.mounts[abs], kv[0].Value) {
 					ix.mounts[abs] = append(ix.mounts[abs], kv[0].Value)
+				}
+				if ld := strings.ToLower(dst); strings.HasPrefix(ld, "/etc/") || strings.Contains(ld, "conf") || strings.Contains(ld, "provisioning") {
+					ix.conf[abs] = true
 				}
 				// command: router -f /local/config/docker_compose.toml with
 				// ./config mounted at /local/config names config/docker_compose.toml.
@@ -222,6 +283,20 @@ func (ix *deployIndex) owners(sc *scope.Scope, f scope.File) []string {
 	if svcs := ix.named[f.Abs]; len(svcs) > 0 {
 		return svcs
 	}
+	// A file mounted by itself (./envoy/cds.yaml:/etc/envoy/cds.yaml), or
+	// one in a folder mounted as a config folder, belongs to the services
+	// that mount it, whatever folder it sits in.
+	for _, p := range []string{f.Abs, filepath.Dir(f.Abs)} {
+		if svcs := ix.mounts[p]; len(svcs) > 0 && len(svcs) <= maxMountOwners && (enclosing == nil || p != enclosing.Path) && (p == f.Abs || ix.conf[p]) {
+			named := false
+			for file := range ix.named {
+				named = named || strings.HasPrefix(file, p+string(filepath.Separator))
+			}
+			if !named {
+				return svcs
+			}
+		}
+	}
 	if enclosing != nil {
 		return []string{enclosing.Name}
 	}
@@ -297,4 +372,14 @@ func tomlLeaves(data []byte, fn func(key, val string, line int)) {
 			}
 		}
 	}
+}
+
+// mounted reports a file that a compose service bind-mounts, by itself or
+// through its folder.
+func (ix *deployIndex) mounted(f scope.File) bool {
+	if len(ix.mounts[f.Abs]) > 0 {
+		return true // the file itself
+	}
+	dir := filepath.Dir(f.Abs)
+	return len(ix.mounts[dir]) > 0 && ix.conf[dir] // a folder mounted at /etc/... or .../conf
 }

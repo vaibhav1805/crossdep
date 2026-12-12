@@ -278,3 +278,36 @@ func notAJSService(manifest []byte) string {
 	}
 	return ""
 }
+
+// hiddenDir reports a path with a dot folder in it (.devcontainer, .docker,
+// .github): editor, CI and dev tooling, never a deployed service.
+func hiddenDir(rel string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if len(part) > 1 && part[0] == '.' && part != ".." {
+			return true
+		}
+	}
+	return false
+}
+
+var exampleDirs = map[string]bool{"examples": true, "example": true, "samples": true, "sample": true, "demos": true, "quickstarts": true, "quickstart": true, "tutorials": true, "playground": true, "playgrounds": true}
+
+// underExampleDir reports a folder below an examples directory that is
+// itself below the repo root: sample apps that use the system. A repo
+// whose services all sit under examples/ keeps them (see keepOnlyExamples).
+func underExampleDir(root, dir string) bool {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for _, p := range parts[:len(parts)-1] {
+		if exampleDirs[strings.ToLower(p)] {
+			return true
+		}
+	}
+	return false
+}
+
+// UnderExampleDir is underExampleDir for readers.
+func UnderExampleDir(root, path string) bool { return underExampleDir(root, path) }

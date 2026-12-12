@@ -248,3 +248,121 @@ func TestGRPCStubsOnlyInReposWithProtos(t *testing.T) {
 	sc := setup(t, a)
 	wantLinks(t, links(t, GRPCStubs{}, sc), "web->cart[grpc]")
 }
+
+// docker-jitsi-meet: overlays under their own names (etherpad.yml), a
+// network alias as the address everyone uses, defaults in the config
+// templates an image fills from its environment, and an address key passed
+// through with no value.
+func TestOverlaysAliasesAndTemplateDefaults(t *testing.T) {
+	sc := setup(t, map[string]string{
+		"docker-compose.yml": `services:
+  web:
+    image: acme/web
+    environment:
+      - ETHERPAD_URL_BASE
+  prosody:
+    image: acme/prosody
+    networks:
+      meet:
+        aliases:
+          - ${XMPP_SERVER:-xmpp.meet.acme}
+  jicofo:
+    image: acme/jicofo
+`,
+		"etherpad.yml": `services:
+  etherpad:
+    image: etherpad/etherpad:2
+`,
+		"ci.yml":                             "jobs:\n  build:\n    services:\n      db:\n        image: postgres\n",
+		"jicofo/Dockerfile":                  "FROM x\n",
+		"jicofo/rootfs/defaults/jicofo.conf": `{{ $XMPP_SERVER := .Env.XMPP_SERVER | default "xmpp.meet.acme" -}}` + "\n",
+	})
+	got := links(t, Compose{}, sc)
+	wantLinks(t, got, "web->etherpad[network]")
+	b := read(t, Compose{}, sc)
+	alias := false
+	for _, f := range b.Services {
+		for _, a := range f.Aliases {
+			alias = alias || (f.Name == "prosody" && a.Alias == "xmpp.meet.acme")
+		}
+		if f.Name == "db" {
+			t.Errorf("a CI file was read as compose")
+		}
+	}
+	if !alias {
+		t.Errorf("prosody has no alias xmpp.meet.acme: %+v", b.Services)
+	}
+	if find(read(t, Config{}, sc), "jicofo", "xmpp.meet.acme", "") == nil {
+		t.Errorf("missing jicofo -> xmpp.meet.acme from the template default")
+	}
+}
+
+// langgenius/dify: addresses live in env_file defaults, service names have
+// underscores, profiles outside the default COMPOSE_PROFILES are not
+// deployed, and one env file is shared by services it is not named after.
+func TestEnvFileDefaultsAndProfiles(t *testing.T) {
+	sc := setup(t, map[string]string{
+		"docker/docker-compose.yaml": `services:
+  api:
+    image: acme/api
+    env_file:
+      - path: ./envs/api.env
+        required: false
+      - ./envs/db-mysql.defaults
+      - ./envs/nginx.defaults
+  plugin_daemon:
+    image: acme/daemon
+    env_file:
+      - ./envs/api.env
+  sandbox:
+    image: acme/sandbox
+  db_postgres:
+    image: postgres:16
+    profiles: [postgresql]
+  db_mysql:
+    image: mysql:8
+    profiles: [mysql]
+  nginx:
+    image: nginx
+    volumes:
+      - ./nginx/conf.d:/etc/nginx/conf.d
+  web:
+    image: acme/web
+`,
+		"docker/.env.example":                       "COMPOSE_PROFILES=${VECTOR:-weaviate},postgresql\nDB_HOST=db_postgres\n",
+		"docker/envs/api.defaults":                  "PLUGIN_DAEMON_URL=${PLUGIN_DAEMON_URL-http://plugin_daemon:5002}\nDB_HOST=${DB_HOST:-db_postgres}\n# CODE_EXECUTION_ENDPOINT=http://sandbox:8194\n# OTHER_ENDPOINT=http://elsewhere:1\nCLUSTER_HOSTNAME=node1\nVDB_ENDPOINT=https://your-endpoint\n",
+		"docker/envs/db-mysql.defaults":             "DB_HOST=${DB_HOST:-db_mysql}\n",
+		"docker/envs/nginx.defaults":                "NGINX_WEB_UPSTREAM=web:3000\n",
+		"docker/nginx/conf.d/default.conf.template": "location / {\n  set $web_upstream web:3000;\n  proxy_pass http://$web_upstream;\n}\n",
+		"docker/Caddyfile":                          ":80 {\n  reverse_proxy nginx:80\n}\n",
+	})
+	wantLinks(t, links(t, Compose{}, sc), "api->db_postgres[database]", "api->plugin_daemon[http]", "api->sandbox[http]")
+	wantLinks(t, links(t, CodeLiterals{}, sc), "nginx->web[http]")
+}
+
+// supabase: the gateway's routes are in a config file mounted into it, and
+// the database host is a variable documented in .env.example.
+func TestMountedGatewayConfigAndDocumentedVars(t *testing.T) {
+	sc := setup(t, map[string]string{
+		"docker/docker-compose.yml": `services:
+  api-gw:
+    image: envoyproxy/envoy:v1
+    volumes:
+      - ./volumes/api/cds.yaml:/etc/envoy/cds.yaml:ro
+  auth:
+    image: acme/gotrue
+    environment:
+      DB_URL: postgres://admin:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/app
+  rest:
+    image: postgrest/postgrest
+    environment:
+      PGRST_DB_HOST: ${POSTGRES_HOST}
+  db:
+    image: postgres:16
+`,
+		"docker/.env.example":         "POSTGRES_HOST=db\nPOSTGRES_PORT=5432\nPOSTGRES_PASSWORD=change-me\n",
+		"docker/volumes/api/cds.yaml": "resources:\n  - name: auth\n    endpoint:\n      socket_address:\n        address: auth\n        port_value: 9999\n  - name: other\n    endpoint:\n      socket_address:\n        address: 0.0.0.0\n",
+	})
+	wantLinks(t, links(t, Compose{}, sc), "auth->db[database]", "rest->db[database]")
+	wantLinks(t, links(t, Config{}, sc), "api-gw->auth[network]")
+}

@@ -111,6 +111,61 @@ func score(tf truthFile, found []pair) (recall, precision float64, missed, extra
 	return
 }
 
+// canonical rewrites the names in a truth file to node ids, the way a
+// query resolves them: a name that is no node id but is the alias of
+// exactly one node means that node (teastore-db is the compose service db).
+func canonical(t *testing.T, db string, tf truthFile) truthFile {
+	t.Helper()
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ids := map[string]bool{}
+	alias := map[string][]string{}
+	rows, err := st.DB.Query(`SELECT id FROM nodes`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		_ = rows.Scan(&id)
+		ids[id] = true
+	}
+	rows.Close()
+	rows, err = st.DB.Query(`SELECT alias, node_id FROM aliases`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var a, id string
+		_ = rows.Scan(&a, &id)
+		alias[a] = append(alias[a], id)
+	}
+	rows.Close()
+	canon := func(n string) string {
+		if ids[n] {
+			return n
+		}
+		if m := alias[strings.ToLower(n)]; len(m) == 1 {
+			return m[0]
+		}
+		return n
+	}
+	for i, e := range tf.Edges {
+		if p, err := parsePair(e); err == nil {
+			tf.Edges[i] = canon(p.from) + " -> " + canon(p.to)
+		}
+	}
+	for i, c := range tf.Complete {
+		tf.Complete[i] = canon(c)
+	}
+	for i, c := range tf.IgnoreTargets {
+		tf.IgnoreTargets[i] = canon(c)
+	}
+	return tf
+}
+
 func foundEdges(t *testing.T, db string) []pair {
 	t.Helper()
 	st, err := store.Open(db)
@@ -147,6 +202,7 @@ func TestRealAccuracy(t *testing.T) {
 			root := realRepo(t, tf.Env)
 			r := scanReal(t, root)
 			found := foundEdges(t, r.db)
+			tf = canonical(t, r.db, tf)
 			recall, precision, missed, extra, judged := score(tf, found)
 			t.Logf("%s: %d edges found, recall %.2f (%d expected), precision %.2f (%d judged)", name, len(found), recall, len(tf.Edges), precision, judged)
 			if len(missed) > 0 {

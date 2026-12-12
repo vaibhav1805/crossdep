@@ -109,7 +109,7 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 	// not written in capitals: "SELF_HOSTED" is a constant, not the host
 	// self-hosted.
 	distinctive := func(n string) bool {
-		return len(n) >= 6 && strings.ContainsAny(n, "-_") && n != strings.ToUpper(n)
+		return len(n) >= 6 && strings.ContainsAny(n, "-_") && n != strings.ToUpper(n) && !strings.HasPrefix(n, "@") // "@acme/dev-proxy" is a package import
 	}
 	type key struct{ from, to, file string }
 	seen := map[key]bool{}
@@ -221,10 +221,12 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 func isProxyConf(rel string) bool {
 	l := strings.ToLower(rel)
 	base := l[strings.LastIndexByte(l, '/')+1:]
-	return strings.HasSuffix(base, ".conf") || strings.HasSuffix(base, ".conf.template") || strings.HasPrefix(base, "nginx")
+	return strings.HasSuffix(base, ".conf") || strings.HasSuffix(base, ".conf.template") || strings.HasPrefix(base, "nginx") || strings.HasPrefix(base, "caddyfile")
 }
 
 var proxyPass = regexp.MustCompile(`^\s*(proxy_pass|grpc_pass|fastcgi_pass|uwsgi_pass)\s+(?:[a-z]+://)?([A-Za-z0-9._-]+)(?::(\d+))?`)
+var nginxSet = regexp.MustCompile(`^\s*set\s+\$\w*(?:upstream|backend|target|host|server|proxy)\w*\s+"?(?:[a-z]+://)?([A-Za-z][A-Za-z0-9._-]*)(?::(\d+))?"?;`)
+var caddyProxy = regexp.MustCompile(`^\s*reverse_proxy\s+(?:[/*]\S*\s+)?(?:[a-z]+://)?([A-Za-z][A-Za-z0-9._-]*)(?::(\d+))?`)
 var upstreamServer = regexp.MustCompile(`^\s*server\s+([A-Za-z][A-Za-z0-9._-]*):(\d+)`)
 
 // proxyTargets reads proxy_pass and upstream server lines. A gateway's
@@ -241,6 +243,10 @@ func proxyTargets(data []byte, owner string, names map[string]string, f scope.Fi
 			}
 		} else if m := upstreamServer.FindStringSubmatch(line); m != nil {
 			host = m[1]
+		} else if m := caddyProxy.FindStringSubmatch(line); m != nil {
+			host = m[1]
+		} else if m := nginxSet.FindStringSubmatch(line); m != nil {
+			host = m[1] // set $api_upstream api:5001; proxy_pass http://$api_upstream;
 		}
 		if host == "" {
 			continue
@@ -269,6 +275,9 @@ func trimLit(s string) string {
 // orders.shop): https://static.example.com and https://sentry.io are public
 // sites, not the services called static and sentry.
 func hostService(names map[string]string, host string) string {
+	if strings.Contains(host, ".") && strings.Contains(host, "_") {
+		return "" // python.init_env is an identifier, not a host
+	}
 	for _, c := range resolve.HostCandidates(host) {
 		if svc := names[resolve.Normalize(c)]; svc != "" {
 			return svc

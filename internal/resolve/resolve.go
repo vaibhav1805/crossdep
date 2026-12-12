@@ -97,10 +97,12 @@ var portKinds = map[int][2]string{
 }
 
 var (
-	topicKey   = regexp.MustCompile(`(?i)(topic|queue|channel|subject|stream|exchange)`)
-	pubKey     = regexp.MustCompile(`(?i)(^|[-_.])(pub|publish|publisher|produce|producer|out|outbound|output|send|sender|emit|write|dest|destination|sink)([-_.]|$)`)
-	subKey     = regexp.MustCompile(`(?i)(^|[-_.])(sub|subscribe|subscriber|subscription|consume|consumer|in|inbound|input|listen|listener|read|receive|source)([-_.]|$)`)
-	hostLike   = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$`)
+	topicKey = regexp.MustCompile(`(?i)(topic|queue|channel|subject|stream|exchange)`)
+	pubKey   = regexp.MustCompile(`(?i)(^|[-_.])(pub|publish|publisher|produce|producer|out|outbound|output|send|sender|emit|write|dest|destination|sink)([-_.]|$)`)
+	subKey   = regexp.MustCompile(`(?i)(^|[-_.])(sub|subscribe|subscriber|subscription|consume|consumer|in|inbound|input|listen|listener|read|receive|source)([-_.]|$)`)
+	// Underscores are not valid DNS, but compose service names use them
+	// (plugin_daemon, ssrf_proxy) and Docker resolves them.
+	hostLike   = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?)*$`)
 	topicLike  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._\-/:]*$`)
 	interpOnly = regexp.MustCompile(`^\$\{[^}]*\}$|^\{\{.*\}\}$|^\$[A-Z_]+$`)
 )
@@ -138,7 +140,7 @@ func AnalyzeValue(key, value string) []Target {
 	}
 	// OAuth redirect and callback URIs name where a browser or app comes
 	// back to, not a service this one calls.
-	if callbackKey.MatchString(key) {
+	if callbackKey.MatchString(key) || selfNameKey.MatchString(key) {
 		return nil
 	}
 	lastKey := key
@@ -213,13 +215,43 @@ func addressKey(key string, words map[string]bool) bool {
 
 // placeholderDefault matches ${VAR:default} (Spring) and ${VAR:-default}
 // (shell, compose); the default is what runs when the variable is unset.
-var placeholderDefault = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_.]*:-?([^{}]*)\}`)
+var placeholderDefault = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_.]*:?-([^{}]*)\}`)
 
+// expandDefaults replaces ${VAR:-default} and ${VAR-default} by the default,
+// innermost first (${A:-${B:-http://api:5001}}).
 func expandDefaults(v string) string {
-	if !strings.Contains(v, "${") {
-		return v
+	for i := 0; i < 4 && strings.Contains(v, "${"); i++ {
+		n := placeholderDefault.ReplaceAllString(v, "$1")
+		if n == v {
+			break
+		}
+		v = n
 	}
-	return placeholderDefault.ReplaceAllString(v, "$1")
+	return v
+}
+
+// ExpandDefaults is expandDefaults for readers.
+func ExpandDefaults(v string) string { return expandDefaults(v) }
+
+// IsAddressKey reports a config key whose last part says its value is an
+// address (host, address, url, endpoint, upstream, target).
+func IsAddressKey(key string) bool {
+	if i := strings.LastIndexAny(key, ".:"); i >= 0 {
+		key = key[i+1:]
+	}
+	return addressKey(key, bareHostWords) || addressKey(key, hostWords)
+}
+
+// selfNameKey matches keys that give a node its own name in a cluster
+// (WEAVIATE_CLUSTER_HOSTNAME=node1, NODE_NAME), not a peer's address.
+var selfNameKey = regexp.MustCompile(`(?i)cluster[_.-]?hostname$|(^|[_.-])node[_.-]?name$|advertised?[_.-]?(host|addr|address|listeners?)$`)
+
+// placeholderHost reports a host written as an example to be replaced
+// (your-endpoint, xxx.eu-central-1.xxx.aws.tidbcloud.com).
+func placeholderHost(h string) bool {
+	h = strings.ToLower(h)
+	return strings.HasPrefix(h, "your-") || strings.HasPrefix(h, "replace-") || strings.HasPrefix(h, "your_") || strings.HasPrefix(h, "my-") && strings.Contains(h, ".") ||
+		strings.Contains(h, "xxx") || h == "host" || h == "hostname" || h == "true" || h == "false" || h == "none" || h == "null"
 }
 
 // isTopicKey reports keys that name a topic or queue. "upstream" holds
@@ -277,7 +309,7 @@ func analyzeAddress(key, v string) (Target, bool) {
 				host = h
 			}
 		}
-		if IsLocalHost(host) || strings.ContainsAny(host, "${}") || !hostLike.MatchString(host) || isIP(host) {
+		if IsLocalHost(host) || strings.ContainsAny(host, "${}") || !hostLike.MatchString(host) || isIP(host) || placeholderHost(host) {
 			return Target{}, false
 		}
 		kinds, ok := schemeKinds[strings.ToLower(u.Scheme)]
@@ -307,7 +339,7 @@ func analyzeAddress(key, v string) (Target, bool) {
 	if h, p, err := net.SplitHostPort(v); err == nil {
 		host, portStr = h, p
 	}
-	if IsLocalHost(host) || !hostLike.MatchString(host) || isNumber(host) || isIP(host) {
+	if IsLocalHost(host) || !hostLike.MatchString(host) || isNumber(host) || isIP(host) || placeholderHost(host) {
 		return Target{}, false
 	}
 	// A bare word under a key like SERVICE_NAME is usually the own name, not a target.
