@@ -171,5 +171,5 @@ func decodeAll(b []byte) []*yaml.Node {
 
 // Default returns the readers that work on scanned files alone.
 func Default() []Reader {
-	return []Reader{Contracts{}, Kubernetes{}, Helm{}, Compose{}, Config{}, CodeLiterals{}}
+	return []Reader{Contracts{}, Kubernetes{}, Helm{}, Compose{}, Config{}, CodeLiterals{}, GRPCStubs{}}
 }
