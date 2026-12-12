@@ -92,14 +92,12 @@ var portKinds = map[int][2]string{
 }
 
 var (
-	topicKey    = regexp.MustCompile(`(?i)(topic|queue|channel|subject|stream|exchange)`)
-	pubKey      = regexp.MustCompile(`(?i)(^|[-_.])(pub|publish|publisher|produce|producer|out|outbound|output|send|sender|emit|write|dest|destination|sink)([-_.]|$)`)
-	subKey      = regexp.MustCompile(`(?i)(^|[-_.])(sub|subscribe|subscriber|subscription|consume|consumer|in|inbound|input|listen|listener|read|receive|source)([-_.]|$)`)
-	hostKey     = regexp.MustCompile(`(?i)(url|uri|host|addr|address|endpoint|server|service|target|dsn|broker|upstream|base|conn|connection)`)
-	bareHostKey = regexp.MustCompile(`(?i)(host|addr|url|endpoint|upstream|target)`)
-	hostLike    = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$`)
-	topicLike   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._\-/:]*$`)
-	interpOnly  = regexp.MustCompile(`^\$\{[^}]*\}$|^\{\{.*\}\}$|^\$[A-Z_]+$`)
+	topicKey   = regexp.MustCompile(`(?i)(topic|queue|channel|subject|stream|exchange)`)
+	pubKey     = regexp.MustCompile(`(?i)(^|[-_.])(pub|publish|publisher|produce|producer|out|outbound|output|send|sender|emit|write|dest|destination|sink)([-_.]|$)`)
+	subKey     = regexp.MustCompile(`(?i)(^|[-_.])(sub|subscribe|subscriber|subscription|consume|consumer|in|inbound|input|listen|listener|read|receive|source)([-_.]|$)`)
+	hostLike   = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$`)
+	topicLike  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._\-/:]*$`)
+	interpOnly = regexp.MustCompile(`^\$\{[^}]*\}$|^\{\{.*\}\}$|^\$[A-Z_]+$`)
 )
 
 // IsLocalHost reports hosts that never point at another service.
@@ -151,6 +149,46 @@ func AnalyzeValue(key, value string) []Target {
 		}
 	}
 	return out
+}
+
+var (
+	hostWords = map[string]bool{"url": true, "urls": true, "uri": true, "uris": true, "host": true, "hosts": true, "hostname": true,
+		"addr": true, "addrs": true, "address": true, "addresses": true, "endpoint": true, "endpoints": true, "server": true,
+		"servers": true, "service": true, "target": true, "dsn": true, "broker": true, "brokers": true, "upstream": true,
+		"conn": true, "connection": true, "connectionstring": true, "baseurl": true, "bootstrap": true}
+	bareHostWords = map[string]bool{"host": true, "hostname": true, "addr": true, "address": true, "url": true, "endpoint": true,
+		"upstream": true, "target": true}
+	keySplit  = regexp.MustCompile(`[^A-Za-z0-9]+`)
+	camelEdge = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+)
+
+// addressKey reports keys whose last word names an address: ORDERS_ADDR,
+// catalogueHost, spring.datasource.url, bootstrap-servers. Words inside
+// other words (secURIty, HOSTBUILDER) and earlier words (CARGO_TARGET_..._LINKER)
+// do not count.
+func addressKey(key string, words map[string]bool) bool {
+	toks := keySplit.Split(camelEdge.ReplaceAllString(key, "${1}_${2}"), -1)
+	var t []string
+	for _, x := range toks {
+		if x != "" {
+			t = append(t, strings.ToLower(x))
+		}
+	}
+	if len(t) == 0 {
+		return false
+	}
+	last := t[len(t)-1]
+	if words[last] {
+		return true
+	}
+	if len(t) >= 2 && words[t[len(t)-2]+last] { // connection_string, base_url
+		return true
+	}
+	// ORDERS_HOST_PORT and DB_URL_RO style suffixes
+	if len(t) >= 2 && (last == "port" || last == "ro" || last == "rw" || last == "primary" || last == "default") {
+		return words[t[len(t)-2]]
+	}
+	return false
 }
 
 // placeholderDefault matches ${VAR:default} (Spring) and ${VAR:-default}
@@ -223,7 +261,7 @@ func analyzeAddress(key, v string) (Target, bool) {
 	if i := strings.LastIndexAny(key, ".:"); i >= 0 {
 		lastKey = key[i+1:]
 	}
-	if !hostKey.MatchString(lastKey) {
+	if !addressKey(lastKey, hostWords) {
 		return Target{}, false
 	}
 	host, portStr := v, ""
@@ -234,7 +272,7 @@ func analyzeAddress(key, v string) (Target, bool) {
 		return Target{}, false
 	}
 	// A bare word under a key like SERVICE_NAME is usually the own name, not a target.
-	if portStr == "" && !strings.Contains(host, ".") && !bareHostKey.MatchString(lastKey) {
+	if portStr == "" && !strings.Contains(host, ".") && !addressKey(lastKey, bareHostWords) {
 		return Target{}, false
 	}
 	kinds := [2]string{model.EdgeNetwork, model.KindService}
