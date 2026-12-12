@@ -5,7 +5,7 @@
 **Find the dependencies between your services, with the evidence for every one.**
 
 [![CI](https://github.com/vaibhav1805/crossdep/actions/workflows/test.yml/badge.svg)](https://github.com/vaibhav1805/crossdep/actions/workflows/test.yml)
-[![Real data](https://github.com/vaibhav1805/crossdep/actions/workflows/real-data.yml/badge.svg)](https://github.com/vaibhav1805/crossdep/actions/workflows/real-data.yml)
+[![Real data](https://github.com/vaibhav1805/crossdep/actions/workflows/real-data.yml/badge.svg?branch=main)](https://github.com/vaibhav1805/crossdep/actions/workflows/real-data.yml)
 [![Release](https://img.shields.io/github/v/release/vaibhav1805/crossdep)](https://github.com/vaibhav1805/crossdep/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.26-00ADD8.svg)](go.mod)
@@ -214,8 +214,8 @@ make diagrams   # redraw docs/images (needs Graphviz)
   symlinks and cancelled scans; the store's scoring, flags and alias joins; the CLI
   and every MCP tool end to end on `testdata/shop`, a five-service fixture with a
   planted `.env` and a k8s Secret that the tests check never reach the database.
-- **Real data** ([real-data.yml](.github/workflows/real-data.yml), pushes to main,
-  weekly and on demand): clones the five repos above at pinned commits, builds
+- **Real data** ([real-data.yml](.github/workflows/real-data.yml), pull requests,
+  pushes to main, weekly and on demand): clones the five repos above at pinned commits, builds
   Graphify and code-review-graph output, and checks each truth file. To run it
   locally, point `CROSSDEP_REAL_MICROSERVICES_DEMO`, `CROSSDEP_REAL_OTEL_DEMO`,
   `CROSSDEP_REAL_ROBOT_SHOP`, `CROSSDEP_REAL_PETCLINIC` and `CROSSDEP_REAL_TRAIN_TICKET`
