@@ -303,7 +303,15 @@ func edgeCode(st *store.Store, from, to string, asJSON bool, out io.Writer) erro
 		if l.Line > 0 {
 			at = fmt.Sprintf("%s:%d", l.File, l.Line)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", l.Role, codeName(l.Caller), codeName(l.Callee), at, l.Reader)
+		caller, callee := codeName(l.Caller), codeName(l.Callee)
+		// with no code-graph node to name, show what the reader cited
+		if l.Symbol != "" && l.Role == "handler" && l.Callee == nil {
+			callee = l.Symbol
+		}
+		if l.Symbol != "" && l.Role == "caller" && l.Caller == nil {
+			caller = l.Symbol
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", l.Role, caller, callee, at, l.Reader)
 	}
 	return tw.Flush()
 }

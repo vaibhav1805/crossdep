@@ -38,7 +38,7 @@ const (
 )
 
 // ErrNotConfigured means no provider settings were found.
-var ErrNotConfigured = errors.New("no model configured: set CROSSDEP_MODEL plus ANTHROPIC_API_KEY, or ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN for a gateway; or CROSSDEP_LLM=bedrock with AWS credentials; or CROSSDEP_LLM=command with CROSSDEP_LLM_COMMAND")
+var ErrNotConfigured = errors.New("no model configured: set CROSSDEP_MODEL plus ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_PROFILE (ANTHROPIC_BASE_URL for a gateway); or CROSSDEP_LLM=bedrock with AWS credentials; or CROSSDEP_LLM=command with CROSSDEP_LLM_COMMAND")
 
 // FromEnv builds a client from the environment.
 //

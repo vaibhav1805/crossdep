@@ -242,12 +242,29 @@ func (s *Scope) finishServices() {
 			}
 		}
 		container := children >= 2
-		if !container {
+		if !container && !sameNameInside(s.Services, a) {
 			keep = append(keep, a)
 		}
 	}
 	sort.Slice(keep, func(i, j int) bool { return keep[i].Path < keep[j].Path })
 	s.Services = keep
+}
+
+// sameNameInside reports a folder that takes its name from a service folder
+// above it (ratings/html with a composer.json inside ratings/ with a
+// Dockerfile). It is part of that service, not a second service of the same
+// name.
+func sameNameInside(all []*Service, a *Service) bool {
+	if a.Declared {
+		return false
+	}
+	for _, b := range all {
+		if b != a && b.Name == a.Name && strings.HasPrefix(a.Path, b.Path+string(filepath.Separator)) {
+			b.Aliases = append(b.Aliases, a.Aliases...)
+			return true
+		}
+	}
+	return false
 }
 
 var (

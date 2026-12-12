@@ -24,7 +24,7 @@ type Reader interface {
 
 // Base confidence per reader. Declared sources that describe deployment
 // (manifests, compose) rank above contracts read from a service's own folder,
-// which rank above app config. See README "Confidence".
+// which rank above app config. See docs/concepts.md.
 const (
 	confManifest   = 0.8
 	confContract   = 0.85

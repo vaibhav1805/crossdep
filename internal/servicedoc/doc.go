@@ -2,7 +2,7 @@
 // service (stage 1) and reads back to build crossdeps.yaml (stage 2) and to
 // fill the search index. A doc is Markdown: YAML front matter holds the
 // structured facts, and the body renders the same facts for people to read
-// and edit. Stage 2 reads only the front matter; the search index reads both.
+// and edit. Stage 2 reads only the front matter; the search index reads the body's "## " sections.
 package servicedoc
 
 import (

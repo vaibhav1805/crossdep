@@ -68,7 +68,7 @@ func (b *Builder) codeRows(batch *model.Batch) ([]model.CodeNode, []string, []co
 			continue
 		}
 		row := codeRow{fromID: f, toID: t, role: r.Role, repo: r.Repo, file: r.File, line: r.Line, symbol: r.Symbol, reader: r.Reader}
-		if n, ok := ix.enclosing(r.Repo, r.File, r.Line); ok {
+		if n, ok := ix.enclosing(r.Repo, r.File, r.Line); ok && namesHandler(r, n.Label) {
 			if r.Role == model.RoleHandler {
 				row.callee = n.ID
 			} else {
@@ -265,4 +265,19 @@ func (s *Store) codeNodeExact(id string) *CodeNode {
 		return nil
 	}
 	return n
+}
+
+// namesHandler reports whether the enclosing code node can stand for the
+// cited code. A handler cited as Service.Method only maps to a node whose
+// label names that method: the nearest node above the line can be a wrapper
+// (a JS file's setup function around the handler it registers).
+func namesHandler(r model.CodeRef, label string) bool {
+	if r.Role != model.RoleHandler {
+		return true
+	}
+	i := strings.LastIndexByte(r.Symbol, '.')
+	if i < 0 || i == len(r.Symbol)-1 {
+		return true
+	}
+	return strings.Contains(strings.ToLower(label), strings.ToLower(r.Symbol[i+1:]))
 }

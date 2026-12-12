@@ -54,7 +54,9 @@ Docs flags:   --out DIR, --budget BYTES (default 150000), --service NAME (repeat
 Find flags:   --mode keyword|semantic|hybrid (default hybrid), --limit N (default 5)
 
 Model (stage 1): CROSSDEP_LLM=anthropic|bedrock|command, CROSSDEP_MODEL (required, no default),
-  ANTHROPIC_API_KEY or ANTHROPIC_BASE_URL for a gateway, AWS credentials for bedrock,
+  ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_PROFILE (ANTHROPIC_BASE_URL points
+  at a gateway), AWS credentials and AWS_REGION for bedrock, CROSSDEP_EFFORT,
+  CROSSDEP_MAX_TOKENS, or
   CROSSDEP_LLM_COMMAND for any other model (prompt on stdin, answer on stdout).
 Embeddings (optional, for meaning-based find): CROSSDEP_EMBED_URL + CROSSDEP_EMBED_MODEL
   (+ CROSSDEP_EMBED_KEY) for an OpenAI-compatible /embeddings endpoint, or CROSSDEP_EMBED=hash
@@ -154,7 +156,16 @@ func run(args []string, out io.Writer) error {
 		fmt.Fprintln(out, "crossdep", version)
 		return nil
 	}
+	switch cmd {
+	case "scan", "docs", "yaml", "ingest", "services", "deps", "dependents", "edge", "conflicts", "graph", "find", "owner", "mcp":
+	default:
+		return fmt.Errorf("unknown command %q; run crossdep help", cmd)
+	}
 	if err := splitArgs(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(out, usage)
+			return nil
+		}
 		return err
 	}
 	pos := fs.Args()

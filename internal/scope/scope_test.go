@@ -236,3 +236,20 @@ func contains(xs []string, x string) bool {
 	}
 	return false
 }
+
+func TestNestedFolderNamedAfterParentJoinsIt(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "ratings", "Dockerfile"), "FROM php")
+	write(t, filepath.Join(root, "ratings", "html", "composer.json"), `{"name":"shop/ratings-api"}`)
+	write(t, filepath.Join(root, "ratings", "html", "src", "Kernel.php"), "<?php\n")
+	sc, err := New([]string{root}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sc.Services) != 1 || sc.Services[0].Name != "ratings" || sc.Services[0].Path != filepath.Join(root, "ratings") {
+		t.Fatalf("ratings/html takes its name from ratings and belongs to it: %+v", sc.Services)
+	}
+	if o := sc.Owner(filepath.Join(root, "ratings", "html", "src", "Kernel.php")); o == nil || o.Name != "ratings" {
+		t.Fatalf("owner of the nested file: %+v", o)
+	}
+}
