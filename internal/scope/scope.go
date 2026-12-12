@@ -73,8 +73,17 @@ type Scope struct {
 var skipDirs = map[string]bool{
 	".git": true, "node_modules": true, "vendor": true, "dist": true, "build": true, "target": true,
 	".venv": true, "venv": true, "__pycache__": true, ".terraform": true, ".idea": true, ".vscode": true,
-	".crossdep": true,
+	".crossdep": true, "obj": true,
 }
+
+// genericDirs are folder names that say nothing about the service; the parent
+// folder names it instead (src/cartservice/src -> cartservice).
+var genericDirs = map[string]bool{"src": true, "app": true, "service": true, "server": true, "main": true, "cmd": true, "api": true, "source": true}
+
+// testDirs never become services of their own, though their files are still read.
+var testDirs = map[string]bool{"test": true, "tests": true, "spec": true, "specs": true, "e2e": true, "__tests__": true, "testdata": true, "fixtures": true, "integration-tests": true,
+	// generated code folders (protobuf stubs and the like) are part of their parent service
+	"genproto": true, "gen": true, "generated": true, "proto": true, "protos": true, "pb": true, "stubs": true}
 
 var markers = []string{"go.mod", "package.json", "pyproject.toml", "setup.py", "requirements.txt", "pom.xml", "build.gradle", "build.gradle.kts", "Cargo.toml", "Dockerfile", "Gemfile", "composer.json", "crossdep.service"}
 
@@ -186,6 +195,10 @@ func (s *Scope) walk(root *Root) error {
 				candidates[dir] = append(candidates[dir], m)
 			}
 		}
+		if strings.HasSuffix(d.Name(), ".csproj") || strings.HasSuffix(d.Name(), ".fsproj") {
+			dir := filepath.Dir(p)
+			candidates[dir] = append(candidates[dir], d.Name())
+		}
 		s.Files = append(s.Files, File{Abs: p, Rel: rel, Root: root})
 		return nil
 	})
@@ -202,7 +215,7 @@ func (s *Scope) walk(root *Root) error {
 		s.Services = append(s.Services, &Service{Name: cs.Name, Path: dir, Root: root, Aliases: cs.Aliases, Declared: true})
 	}
 	for dir, ms := range candidates {
-		if declared[dir] {
+		if declared[dir] || testDirs[strings.ToLower(filepath.Base(dir))] {
 			continue
 		}
 		svc := &Service{Path: dir, Root: root, Markers: ms}
@@ -217,15 +230,17 @@ func (s *Scope) walk(root *Root) error {
 func (s *Scope) finishServices() {
 	var keep []*Service
 	for _, a := range s.Services {
-		container := false
+		// A folder holding two or more services is a workspace (a monorepo
+		// root), not a service. One nested service is just a sub-module.
+		children := 0
 		if !a.Declared {
 			for _, b := range s.Services {
 				if a != b && strings.HasPrefix(b.Path, a.Path+string(filepath.Separator)) {
-					container = true
-					break
+					children++
 				}
 			}
 		}
+		container := children >= 2
 		if !container {
 			keep = append(keep, a)
 		}
@@ -242,6 +257,11 @@ var (
 
 func nameService(dir string, ms []string) (string, []string) {
 	name := filepath.Base(dir)
+	if genericDirs[strings.ToLower(name)] {
+		if parent := filepath.Base(filepath.Dir(dir)); parent != "." && parent != string(filepath.Separator) {
+			name = parent
+		}
+	}
 	var aliases []string
 	add := func(a string) {
 		if a != "" && a != name {
@@ -282,6 +302,10 @@ func nameService(dir string, ms []string) (string, []string) {
 		case "pom.xml":
 			if mm := mavenArtID.FindSubmatch(read(m)); mm != nil {
 				add(string(mm[1]))
+			}
+		default:
+			if strings.HasSuffix(m, "proj") { // .csproj / .fsproj: the project file names the service
+				add(strings.TrimSuffix(m, filepath.Ext(m)))
 			}
 		}
 	}

@@ -204,6 +204,9 @@ func readProto(sc *scope.Scope, f scope.File, data []byte, b *model.Batch) {
 			svcs = append(svcs, svc{m[1], i + 1})
 		}
 	}
+	if strings.HasPrefix(pkg, "grpc.") || strings.HasPrefix(pkg, "google.") {
+		return // standard health/reflection protos say nothing about who provides what
+	}
 	isCopy := clientDir.MatchString(f.Rel)
 	for _, s := range svcs {
 		fq := s.name
@@ -219,10 +222,40 @@ func readProto(sc *scope.Scope, f scope.File, data []byte, b *model.Batch) {
 			})
 			continue
 		}
+		// Shared protos are often copied into every service (one demo.proto
+		// declaring ten services). A service whose name matches a known service
+		// belongs to it; otherwise only a single-service file names its owner.
+		target := ""
+		if m := serviceByCompactName(sc, s.name); m != nil {
+			target = m.Name
+		} else if len(svcs) == 1 {
+			target = owner
+		}
+		if target == "" {
+			continue
+		}
 		origin := "contracts:proto:" + relSource(f)
 		b.Aliases = append(b.Aliases,
-			model.Alias{Alias: "grpc:" + fq, Service: owner, Origin: origin, Strength: model.StrengthStrong},
-			model.Alias{Alias: fq, Service: owner, Origin: origin, Strength: model.StrengthStrong},
+			model.Alias{Alias: "grpc:" + fq, Service: target, Origin: origin, Strength: model.StrengthStrong},
+			model.Alias{Alias: fq, Service: target, Origin: origin, Strength: model.StrengthStrong},
 		)
 	}
+}
+
+// serviceByCompactName finds the one scope service whose compact name matches.
+func serviceByCompactName(sc *scope.Scope, name string) *scope.Service {
+	key := resolve.CompactKey(name)
+	var found *scope.Service
+	for _, svc := range sc.Services {
+		names := append([]string{svc.Name}, svc.Aliases...)
+		for _, n := range names {
+			if resolve.CompactKey(n) == key {
+				if found != nil && found != svc {
+					return nil // ambiguous
+				}
+				found = svc
+			}
+		}
+	}
+	return found
 }

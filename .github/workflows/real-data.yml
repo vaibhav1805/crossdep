@@ -1,0 +1,77 @@
+name: real-data
+
+# Real-data tests: scan public multi-service repos at pinned commits, with
+# Graphify and code-review-graph output built in the clones, and check the
+# dependencies those projects document. Commits are pinned so results only
+# change when crossdep changes.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MICROSERVICES_DEMO_SHA: d2e4dbdd50def1eb3afd8a73e0900628fd95fa53
+  OTEL_DEMO_SHA: bc82e79f8e7224c4604e9f6bf1df2d81cd471d73
+
+jobs:
+  real:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Clone pinned repos
+        run: |
+          fetch() { # url sha dir
+            git init -q "$3"
+            git -C "$3" remote add origin "$1"
+            git -C "$3" fetch -q --depth 1 origin "$2"
+            git -C "$3" checkout -q FETCH_HEAD
+          }
+          fetch https://github.com/GoogleCloudPlatform/microservices-demo "$MICROSERVICES_DEMO_SHA" "$RUNNER_TEMP/microservices-demo"
+          fetch https://github.com/open-telemetry/opentelemetry-demo "$OTEL_DEMO_SHA" "$RUNNER_TEMP/opentelemetry-demo"
+
+      - name: Install Graphify and code-review-graph
+        run: python -m pip install --quiet graphifyy code-review-graph
+
+      - name: Build code graphs in the clones
+        # Code-only builds; neither tool calls a model here. A failure is
+        # reported but does not stop the run, because the scan must also work
+        # without code graphs.
+        run: |
+          for repo in microservices-demo opentelemetry-demo; do
+            dir="$RUNNER_TEMP/$repo"
+            (cd "$dir" && graphify update . --no-cluster) || echo "::warning::graphify failed on $repo"
+            (cd "$dir" && code-review-graph build) || echo "::warning::code-review-graph failed on $repo"
+            ls "$dir/graphify-out" "$dir/.code-review-graph" 2>/dev/null || true
+          done
+
+      - name: Real-data tests
+        env:
+          CROSSDEP_REAL_MICROSERVICES_DEMO: ${{ runner.temp }}/microservices-demo
+          CROSSDEP_REAL_OTEL_DEMO: ${{ runner.temp }}/opentelemetry-demo
+        run: go test -count=1 -run Real -v ./cmd/crossdep/
+
+      - name: Scan report
+        if: always()
+        run: |
+          go build -o crossdep ./cmd/crossdep
+          for repo in microservices-demo opentelemetry-demo; do
+            echo "## $repo" >> "$GITHUB_STEP_SUMMARY"
+            ./crossdep scan "$RUNNER_TEMP/$repo" --db "$RUNNER_TEMP/$repo.db" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            ./crossdep services --db "$RUNNER_TEMP/$repo.db" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          done

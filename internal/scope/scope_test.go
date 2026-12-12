@@ -58,3 +58,181 @@ func TestDiscovery(t *testing.T) {
 		t.Fatalf("skipped: %v", sc.Skipped)
 	}
 }
+
+func TestServiceNaming(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "src", "cartservice", "src", "cartservice.csproj"), "<Project/>")
+	write(t, filepath.Join(root, "src", "cartservice", "tests", "cartservice.tests.csproj"), "<Project/>")
+	write(t, filepath.Join(root, "src", "checkout", "Dockerfile"), "FROM scratch")
+	write(t, filepath.Join(root, "src", "checkout", "genproto", "Dockerfile"), "FROM scratch")
+	write(t, filepath.Join(root, "src", "pyapp", "pyproject.toml"), "[project]\nname = \"py-app\"\n")
+	write(t, filepath.Join(root, "src", "java", "pom.xml"), "<project><artifactId>java-svc</artifactId></project>")
+	write(t, filepath.Join(root, "node_modules", "x", "package.json"), `{"name":"x"}`)
+	write(t, filepath.Join(root, "src", "web", "obj", "Dockerfile"), "FROM scratch")
+	sc, err := New([]string{root}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]*Service{}
+	for _, s := range sc.Services {
+		names[s.Name] = s
+	}
+	cart := names["cartservice"]
+	if cart == nil || filepath.Base(cart.Path) != "src" {
+		t.Fatalf("a generic src folder takes its parent's name: %+v", sc.Services)
+	}
+	if _, ok := names["checkout"]; !ok {
+		t.Fatalf("a generated genproto folder must not hide its parent service: %v", keys(names))
+	}
+	if _, ok := names["tests"]; ok {
+		t.Fatal("test folders are not services")
+	}
+	if _, ok := names["genproto"]; ok {
+		t.Fatal("generated folders are not services")
+	}
+	if names["pyapp"] == nil || names["pyapp"].Aliases[0] != "py-app" {
+		t.Fatalf("pyproject name alias: %+v", names["pyapp"])
+	}
+	if names["java"] == nil || names["java"].Aliases[0] != "java-svc" {
+		t.Fatalf("maven artifactId alias: %+v", names["java"])
+	}
+	if names["x"] != nil || names["obj"] != nil {
+		t.Fatalf("node_modules and obj are skipped: %v", keys(names))
+	}
+	for _, f := range sc.Files {
+		if f.Rel == "src/cartservice/tests/cartservice.tests.csproj" {
+			return // files in test folders are still readable
+		}
+	}
+	t.Fatal("test folder files should still be listed")
+}
+
+func TestCsprojAlias(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "svc", "basket", "Basket.Api.csproj"), "<Project/>")
+	sc, err := New([]string{root}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sc.Services) != 1 || !contains(sc.Services[0].Aliases, "Basket.Api") {
+		t.Fatalf("csproj stem is an alias: %+v", sc.Services)
+	}
+}
+
+func TestOneNestedServiceIsKept(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "api", "go.mod"), "module api\n")
+	write(t, filepath.Join(root, "api", "worker", "Dockerfile"), "FROM scratch")
+	write(t, filepath.Join(root, "mono", "package.json"), `{"name":"mono"}`)
+	write(t, filepath.Join(root, "mono", "a", "package.json"), `{"name":"a"}`)
+	write(t, filepath.Join(root, "mono", "b", "package.json"), `{"name":"b"}`)
+	sc, err := New([]string{root}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range sc.Services {
+		got = append(got, s.Name)
+	}
+	if !contains(got, "worker") || !contains(got, "a") || !contains(got, "b") || contains(got, "mono") {
+		t.Fatalf("one nested service keeps its parent, two make it a workspace: %v", got)
+	}
+	// "api" is a generic name, so the service at root/api is named after the root folder.
+	if len(got) != 4 {
+		t.Fatalf("services: %v", got)
+	}
+}
+
+func TestConfigServicesAndIgnore(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "crossdep.yaml"), "services:\n  - {name: billing, path: legacy/billing, aliases: [bill]}\n  - {name: ghost, path: nowhere}\nignore: [\"examples/**\", \"*.tmp\"]\n")
+	write(t, filepath.Join(root, "legacy", "billing", "Makefile"), "all:\n")
+	write(t, filepath.Join(root, "examples", "demo", "go.mod"), "module demo\n")
+	write(t, filepath.Join(root, "notes.tmp"), "x")
+	sc, err := New([]string{root}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sc.Services) != 1 || sc.Services[0].Name != "billing" || !sc.Services[0].Declared || sc.Services[0].Aliases[0] != "bill" {
+		t.Fatalf("declared service only: %+v", sc.Services)
+	}
+	for _, f := range sc.Files {
+		if f.Rel == "notes.tmp" || f.Rel == "examples/demo/go.mod" {
+			t.Fatalf("ignored file listed: %s", f.Rel)
+		}
+	}
+	if _, err := New([]string{root}, filepath.Join(root, "missing.yaml")); err == nil {
+		t.Fatal("a missing config path is an error")
+	}
+	write(t, filepath.Join(root, "bad.yaml"), "services: [unclosed\n")
+	if _, err := New([]string{root}, filepath.Join(root, "bad.yaml")); err == nil {
+		t.Fatal("bad YAML in the config is an error")
+	}
+	if _, err := New([]string{filepath.Join(root, "notes.tmp")}, ""); err == nil {
+		t.Fatal("a file is not a scan root")
+	}
+	if _, err := New([]string{filepath.Join(root, "nope")}, ""); err == nil {
+		t.Fatal("a missing root is an error")
+	}
+}
+
+func TestSymlinksAreNotFollowed(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	write(t, filepath.Join(outside, "go.mod"), "module outside\n")
+	write(t, filepath.Join(root, "a", "go.mod"), "module a\n")
+	if err := os.Symlink(filepath.Join(outside, "go.mod"), filepath.Join(root, "a", "linked.mod")); err != nil {
+		t.Skip("symlinks unsupported")
+	}
+	sc, err := New([]string{root}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range sc.Files {
+		if filepath.Base(f.Abs) == "linked.mod" {
+			t.Fatal("symlinked file listed")
+		}
+	}
+}
+
+func TestReadCaps(t *testing.T) {
+	root := t.TempDir()
+	big := make([]byte, 9<<20)
+	write(t, filepath.Join(root, "big.json"), string(big))
+	if _, err := ReadExternal(filepath.Join(root, "big.json"), 1<<20); err == nil {
+		t.Fatal("over the cap must fail")
+	}
+	if b, err := ReadExternal(filepath.Join(root, "big.json"), 16<<20); err != nil || len(b) != len(big) {
+		t.Fatal("under the cap reads whole", err)
+	}
+	if _, err := (&Scope{}).Read(File{Abs: filepath.Join(root, "big.json")}); err == nil {
+		t.Fatal("files over MaxFileSize are refused")
+	}
+	write(t, filepath.Join(root, ".env"), "X=1")
+	if _, err := (&Scope{}).Read(File{Abs: filepath.Join(root, ".env")}); err == nil {
+		t.Fatal("secret files are refused even when asked for directly")
+	}
+	if _, err := ReadExternal(filepath.Join(root, ".env"), 1<<20); err == nil {
+		t.Fatal("secret files are refused on the command line too")
+	}
+	if got := Lines([]byte("a\r\nb\nc")); len(got) != 3 || got[0] != "a" {
+		t.Fatalf("lines: %q", got)
+	}
+}
+
+func keys(m map[string]*Service) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func contains(xs []string, x string) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}

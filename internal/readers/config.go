@@ -52,14 +52,38 @@ func (Helm) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 		if err != nil {
 			continue
 		}
-		b.Services = append(b.Services, model.ServiceFact{Name: chart, Kind: model.KindService, Origin: "helm:" + relSource(f)})
-		for _, doc := range decodeAll(data) {
+		docs := decodeAll(data)
+		// An umbrella chart keeps one values block per service (cartService:,
+		// frontend:). Then each block belongs to that service, not to the chart.
+		blocks := map[string]string{}
+		for _, doc := range docs {
+			for _, kv := range mapPairs(doc) {
+				if svc := umbrellaOwner(sc, kv[0].Value); svc != "" {
+					blocks[kv[0].Value] = svc
+				}
+			}
+		}
+		umbrella := len(blocks) >= 2
+		if !umbrella {
+			b.Services = append(b.Services, model.ServiceFact{Name: chart, Kind: model.KindService, Origin: "helm:" + relSource(f)})
+		}
+		for _, doc := range docs {
 			leaves(doc, "", func(key string, v *yaml.Node) {
 				if strings.Contains(strings.ToLower(key), "secret") {
 					return
 				}
+				from := chart
+				if umbrella {
+					top := key
+					if i := strings.IndexByte(key, '.'); i >= 0 {
+						top = key[:i]
+					}
+					if from = blocks[top]; from == "" {
+						return // shared settings of an umbrella chart belong to no one service
+					}
+				}
 				for _, t := range resolve.AnalyzeValue(key, v.Value) {
-					b.Evidence = append(b.Evidence, model.Evidence{From: chart, To: t.Name, ToKind: t.ToKind, EdgeKind: t.EdgeKind,
+					b.Evidence = append(b.Evidence, model.Evidence{From: from, To: t.Name, ToKind: t.ToKind, EdgeKind: t.EdgeKind,
 						Kind: model.Declared, Reader: "helm", Source: relSource(f), Line: v.Line, Commit: f.Root.Commit,
 						Confidence: confManifest, Detail: t.Detail})
 				}
@@ -68,6 +92,34 @@ func (Helm) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 	}
 	return b, nil
 }
+
+// umbrellaOwner maps a top-level values key to a scope service: exact compact
+// match first (cartService -> cartservice), then a service whose compact name
+// prefixes the key (cartDatabase -> cartservice).
+func umbrellaOwner(sc *scope.Scope, key string) string {
+	if svc := serviceByCompactName(sc, key); svc != nil {
+		return svc.Name
+	}
+	k := strings.ToLower(nonAlnumKey.ReplaceAllString(key, ""))
+	best, bestLen, tie := "", 0, false
+	for _, svc := range sc.Services {
+		c := resolve.CompactKey(svc.Name)
+		if len(c) >= 3 && strings.HasPrefix(k, c) {
+			switch {
+			case len(c) > bestLen:
+				best, bestLen, tie = svc.Name, len(c), false
+			case len(c) == bestLen && svc.Name != best:
+				tie = true
+			}
+		}
+	}
+	if tie {
+		return ""
+	}
+	return best
+}
+
+var nonAlnumKey = regexp.MustCompile(`[^A-Za-z0-9]+`)
 
 // --- docker compose --------------------------------------------------------
 
@@ -128,6 +180,11 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch) 
 				fact.Kind = k
 			}
 		}
+		if fact.Kind == model.KindService && sc.ServiceByDir(filepath.Join(filepath.Dir(f.Abs), str(mapGet(svc, "build")))) == nil {
+			if k := nameKind(name); k != "" && mapGet(svc, "build") == nil {
+				fact.Kind = k // valkey-cart with image ${VALKEY_IMAGE}
+			}
+		}
 		b.Services = append(b.Services, fact)
 		from := fact.Name
 		deps := mapGet(svc, "depends_on")
@@ -157,6 +214,17 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch) 
 }
 
 // imageKind recognises common infrastructure images so a compose "db" is a database.
+// nameKind guesses a kind from a compose service name such as valkey-cart or
+// orders-postgres, for images given only as ${VARIABLES}.
+func nameKind(name string) string {
+	for _, part := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
+		if k := imageKind(part); k != "" {
+			return k
+		}
+	}
+	return ""
+}
+
 func imageKind(img string) string {
 	base := strings.ToLower(img)
 	if i := strings.LastIndex(base, "/"); i >= 0 {
@@ -164,9 +232,9 @@ func imageKind(img string) string {
 	}
 	base = strings.Split(base, ":")[0]
 	switch base {
-	case "postgres", "postgis", "mysql", "mariadb", "mongo", "mongodb", "cassandra", "cockroach", "mssql-server", "clickhouse-server", "elasticsearch", "opensearch":
+	case "postgres", "postgresql", "postgis", "mysql", "mariadb", "mongo", "mongodb", "cassandra", "cockroach", "mssql-server", "clickhouse-server", "elasticsearch", "opensearch":
 		return model.KindDatabase
-	case "redis", "valkey", "memcached", "keydb":
+	case "redis", "valkey", "memcached", "keydb", "dragonfly":
 		return model.KindCache
 	case "kafka", "cp-kafka", "redpanda", "rabbitmq", "nats", "pulsar", "activemq", "localstack":
 		return model.KindBroker

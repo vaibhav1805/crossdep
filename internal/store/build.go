@@ -43,6 +43,7 @@ type Builder struct {
 	observed map[string]bool
 	evidence []evRow
 	warnings []string
+	notes    []string
 }
 
 func newBuilder() *Builder {
@@ -178,7 +179,7 @@ func (b *Builder) addScope(sc *scope.Scope) {
 }
 
 func (b *Builder) ensureService(raw, kind, origin string) (string, string) {
-	if id, how := b.lookup(raw, false, kind == model.KindService); id != "" {
+	if id, how := b.lookup(raw, false, kind == model.KindService); id != "" && !distinctVariants(raw, id, how) {
 		return id, how
 	}
 	id := resolve.Normalize(raw)
@@ -244,6 +245,7 @@ func (b *Builder) addBatch(batch *model.Batch) {
 		}
 	}
 	b.warnings = append(b.warnings, batch.Warnings...)
+	b.notes = append(b.notes, batch.Notes...)
 }
 
 func (b *Builder) addEvidence(e model.Evidence) {
@@ -494,7 +496,7 @@ func (s *Store) Build(sc *scope.Scope, batch *model.Batch, info ScanInfo) (*Summ
 			return nil, err
 		}
 	}
-	sum := &Summary{Nodes: len(b.nodes), Evidence: len(b.evidence), Edges: len(edges), Warnings: b.warnings}
+	sum := &Summary{Nodes: len(b.nodes), Evidence: len(b.evidence), Edges: len(edges), Warnings: b.warnings, Notes: b.notes}
 	for _, e := range edges {
 		if _, err := tx.Exec(`INSERT INTO edges(from_id,to_id,edge_kinds,evidence_kinds,confidence,evidence_count,flags) VALUES(?,?,?,?,?,?,?)`,
 			e.From, e.To, strings.Join(e.EdgeKinds, ","), strings.Join(e.EvidenceKinds, ","), e.Confidence, e.EvidenceCount, strings.Join(e.Flags, ",")); err != nil {
@@ -520,4 +522,16 @@ type Summary struct {
 	Edges    int      `json:"edges"`
 	Flagged  int      `json:"flagged_edges"`
 	Warnings []string `json:"warnings,omitempty"`
+	Notes    []string `json:"notes,omitempty"`
+}
+
+// distinctVariants stops a fuzzy join between two names that carry different
+// suffixes: billing-api and billing-worker are two services, while a bare
+// "orders" may still join "orders-service".
+func distinctVariants(raw, id, how string) bool {
+	if how != "fuzzy" && how != "ambiguous" {
+		return false
+	}
+	r := resolve.Normalize(raw)
+	return r != resolve.FuzzyKey(r) && id != resolve.FuzzyKey(id)
 }

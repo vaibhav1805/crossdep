@@ -42,6 +42,20 @@ func FuzzyKey(s string) string {
 	return s
 }
 
+var nonAlnum = regexp.MustCompile(`[^a-z0-9]+`)
+
+// CompactKey reduces a name to letters and digits and strips a trailing
+// service-ish word, so "CartService", "cart-service" and "cartservice" meet.
+func CompactKey(s string) string {
+	s = nonAlnum.ReplaceAllString(strings.ToLower(s), "")
+	for _, suf := range []string{"service", "svc", "server", "api"} {
+		if strings.HasSuffix(s, suf) && len(s) > len(suf) {
+			return strings.TrimSuffix(s, suf)
+		}
+	}
+	return s
+}
+
 var secretKey = regexp.MustCompile(`(?i)(pass(word|wd)?|secret|token|api[-_]?key|private[-_]?key|credential|access[-_]?key|auth[-_]?key|signing|salt|session[-_]?key|client[-_]?id)`)
 
 // IsSecretKey reports whether a config key probably holds a secret. Values of
@@ -78,13 +92,14 @@ var portKinds = map[int][2]string{
 }
 
 var (
-	topicKey   = regexp.MustCompile(`(?i)(topic|queue|channel|subject|stream|exchange)`)
-	pubKey     = regexp.MustCompile(`(?i)(^|[-_.])(pub|publish|publisher|produce|producer|out|outbound|output|send|sender|emit|write|dest|destination|sink)([-_.]|$)`)
-	subKey     = regexp.MustCompile(`(?i)(^|[-_.])(sub|subscribe|subscriber|subscription|consume|consumer|in|inbound|input|listen|listener|read|receive|source)([-_.]|$)`)
-	hostKey    = regexp.MustCompile(`(?i)(url|uri|host|addr|address|endpoint|server|service|target|dsn|broker|upstream|base)`)
-	hostLike   = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$`)
-	topicLike  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._\-/:]*$`)
-	interpOnly = regexp.MustCompile(`^\$\{[^}]*\}$|^\{\{.*\}\}$|^\$[A-Z_]+$`)
+	topicKey    = regexp.MustCompile(`(?i)(topic|queue|channel|subject|stream|exchange)`)
+	pubKey      = regexp.MustCompile(`(?i)(^|[-_.])(pub|publish|publisher|produce|producer|out|outbound|output|send|sender|emit|write|dest|destination|sink)([-_.]|$)`)
+	subKey      = regexp.MustCompile(`(?i)(^|[-_.])(sub|subscribe|subscriber|subscription|consume|consumer|in|inbound|input|listen|listener|read|receive|source)([-_.]|$)`)
+	hostKey     = regexp.MustCompile(`(?i)(url|uri|host|addr|address|endpoint|server|service|target|dsn|broker|upstream|base|conn|connection)`)
+	bareHostKey = regexp.MustCompile(`(?i)(host|addr|url|endpoint|upstream|target)`)
+	hostLike    = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$`)
+	topicLike   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._\-/:]*$`)
+	interpOnly  = regexp.MustCompile(`^\$\{[^}]*\}$|^\{\{.*\}\}$|^\$[A-Z_]+$`)
 )
 
 // IsLocalHost reports hosts that never point at another service.
@@ -113,7 +128,7 @@ func AnalyzeValue(key, value string) []Target {
 		lastKey = key[i+1:]
 	}
 	// Topics and queues by key name, unless the value is clearly an address.
-	if topicKey.MatchString(lastKey) && !strings.Contains(value, "://") {
+	if isTopicKey(lastKey) && !strings.Contains(value, "://") && !allHostPorts(value) {
 		edge := model.EdgeTopic
 		switch {
 		case pubKey.MatchString(lastKey):
@@ -136,6 +151,24 @@ func AnalyzeValue(key, value string) []Target {
 		}
 	}
 	return out
+}
+
+// isTopicKey reports keys that name a topic or queue. "upstream" holds
+// "stream" but names an address.
+func isTopicKey(k string) bool {
+	return topicKey.MatchString(strings.ReplaceAll(strings.ToLower(k), "upstream", ""))
+}
+
+// allHostPorts reports values made only of host:port pairs, which are
+// addresses even under a key such as EVENTS_QUEUE_ADDR.
+func allHostPorts(v string) bool {
+	parts := splitList(v)
+	for _, p := range parts {
+		if _, port, err := net.SplitHostPort(p); err != nil || !isNumber(port) {
+			return false
+		}
+	}
+	return len(parts) > 0
 }
 
 func analyzeAddress(key, v string) (Target, bool) {
@@ -166,8 +199,13 @@ func analyzeAddress(key, v string) (Target, bool) {
 		}
 		return Target{Name: strings.ToLower(host), EdgeKind: kinds[0], ToKind: kinds[1], Detail: u.Scheme + " address in " + key}, true
 	}
-	// host:port or bare host, only when the key says it is an address.
-	if !hostKey.MatchString(key) {
+	// host:port or bare host, only when the key's last part says it is an
+	// address (Logging.Hosting.Lifetime is not; Orders.Host is).
+	lastKey := key
+	if i := strings.LastIndexAny(key, ".:"); i >= 0 {
+		lastKey = key[i+1:]
+	}
+	if !hostKey.MatchString(lastKey) {
 		return Target{}, false
 	}
 	host, portStr := v, ""
@@ -178,17 +216,19 @@ func analyzeAddress(key, v string) (Target, bool) {
 		return Target{}, false
 	}
 	// A bare word under a key like SERVICE_NAME is usually the own name, not a target.
-	if portStr == "" && !strings.Contains(host, ".") && !regexp.MustCompile(`(?i)(host|addr|url|endpoint|upstream|target)`).MatchString(key) {
+	if portStr == "" && !strings.Contains(host, ".") && !bareHostKey.MatchString(lastKey) {
 		return Target{}, false
 	}
 	kinds := [2]string{model.EdgeNetwork, model.KindService}
+	knownPort := false
 	if port, err := strconv.Atoi(portStr); err == nil {
 		if k, ok := portKinds[port]; ok {
-			kinds = k
+			kinds, knownPort = k, true
 		}
 	}
 	lk := strings.ToLower(key)
 	switch {
+	case knownPort: // a well-known port (6379, 5432, 9092) says more than the key name
 	case strings.Contains(lk, "grpc"):
 		kinds = [2]string{model.EdgeGRPC, model.KindService}
 	case strings.Contains(lk, "redis") || strings.Contains(lk, "cache"):

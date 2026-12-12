@@ -101,6 +101,7 @@ func run(args []string, out io.Writer) error {
 	}
 	cmd, args := args[0], args[1:]
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // errors are returned; usage is printed by `crossdep help`
 	db := fs.String("db", defaultDB(), "database path")
 	asJSON := fs.Bool("json", false, "print JSON")
 	minConf := fs.Float64("min-confidence", 0, "drop edges below this confidence")
@@ -286,6 +287,9 @@ func scan(roots []string, dbPath, config string, graphify, crg, observed, mentio
 		len(sc.Roots), sum.Services, sum.Nodes, sum.Evidence, sum.Edges, sum.Flagged)
 	if len(sc.Skipped) > 0 {
 		fmt.Fprintf(out, "skipped %d secret-looking file(s) unread\n", len(sc.Skipped))
+	}
+	for _, n := range sum.Notes {
+		fmt.Fprintln(out, "note:", n)
 	}
 	for _, w := range sum.Warnings {
 		fmt.Fprintln(out, "warning:", w)

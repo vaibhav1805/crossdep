@@ -23,9 +23,13 @@ DEPTH  NODE           KIND     VIA                    LINK     EVIDENCE         
 ## How it works
 
 1. **Scope.** Each scan root is walked read-only. A directory with a `go.mod`,
-   `package.json`, `pyproject.toml`, `pom.xml`, `Dockerfile` and the like is a
-   service, named from its manifest. `crossdep.yaml` can declare services, aliases
-   and ignore globs when the layout isn't obvious (see `crossdep.example.yaml`).
+   `package.json`, `pyproject.toml`, `pom.xml`, `*.csproj`, `Dockerfile` and the
+   like is a service, named from its folder, with the manifest's own name as an
+   alias. A generic folder (`src`, `app`, `server`) takes its parent's name. Test
+   and generated folders (`tests`, `e2e`, `genproto`, `gen`) are read but never
+   become services, and a folder holding two or more services is a workspace,
+   not a service. `crossdep.yaml` can declare services, aliases and ignore globs
+   when the layout isn't obvious (see `crossdep.example.yaml`).
 2. **Readers** turn files into *evidence rows*: `from → to`, a link kind (http,
    grpc, publish/consume, database, cache, broker, code, mention) and where it came
    from (file and line, commit, or time window).
@@ -67,7 +71,7 @@ derive the service-to-service link and show the topic in the `VIA` column.
 |-------------------|-----------------------------------------------------------|--------|
 | contracts         | OpenAPI 3 (provider + client copies), AsyncAPI 2 and 3, `.proto` services | done |
 | kubernetes        | Deployments/StatefulSets/Jobs/Rollouts env, ConfigMaps, Services (DNS aliases), ExternalName, `crossdep.io/depends-on` annotation | done |
-| helm              | `values*.yaml` next to `Chart.yaml`                        | done |
+| helm              | `values*.yaml` next to `Chart.yaml`; umbrella charts with one values block per service (`cartService:`) give each block to that service | done |
 | compose           | `docker-compose*.yml`: depends_on, links, environment, build context | done |
 | config            | `.env.example`-style templates, `application*.yml/properties`, `appsettings.json`, `config/settings.yaml` | done |
 | graphify          | `graphify-out/graph.json` (or `--graphify FILE`), cross-service relations only | done |
@@ -76,6 +80,10 @@ derive the service-to-service link and show the topic in the `VIA` column.
 | mentions          | `--mentions`: JSONL `{from,to,source,text}` exported from Jira/Confluence | done |
 | live traces       | query Prometheus/Tempo directly (`TraceSource` interface) | stub |
 | live Jira/Confluence | query the APIs directly (`TicketSource` interface)     | stub |
+
+After a scan, `note:` lines say what each code graph held (links read, links
+inside known services, links across services), so "no cross-service code
+links" can be told apart from "the graph's paths matched nothing".
 
 Adding a reader means implementing one interface in `internal/readers`:
 `Name() string` and `Read(*scope.Scope) (*model.Batch, error)`.
@@ -130,16 +138,40 @@ claude mcp add crossdep -- /path/to/crossdep mcp --db /path/to/crossdep.db
   `secretKeyRef` values are skipped. Config keys that look like passwords, tokens
   or keys are ignored, and credentials in URLs are stripped before anything is
   stored. The scan prints how many secret-looking files it skipped.
+- **A known limit of that rule:** some projects keep plain service addresses in a
+  committed `.env` (the OpenTelemetry demo does). crossdep still skips it, so
+  those links have to come from compose, manifests or code instead.
 
-## Development
+## Development and tests
 
 ```sh
 go vet ./... && go test ./...
 ```
 
-`testdata/shop` is a five-service fixture (Node, Go, Python, Java, plus a worker)
-with k8s, Helm and compose files, a planted `.env` and a k8s Secret that the
-tests check never reach the database.
+Two kinds of tests, each with its own workflow in `.github/workflows/`:
+
+- **Mock data** (`test.yml`, every push and pull request). Every reader is
+  tested on small generated repos, including malformed YAML, JSON and SQLite,
+  empty and oversized files, symlinks and cancelled scans. The store is tested
+  for scoring, flags, alias joins, ambiguous names, walks and refusing to
+  overwrite foreign files. The CLI and all MCP tools are tested end to end on
+  `testdata/shop`, a five-service fixture (Node, Go, Python, Java, plus a
+  worker) with k8s, Helm and compose files, a planted `.env` and a k8s Secret
+  that the tests check never reach the database. The trace and Jira inputs in
+  `testdata/inputs` are synthetic samples in the export formats, not recordings
+  from a real system.
+- **Real data** (`real-data.yml`, on pushes to main, weekly and on demand).
+  Clones [microservices-demo](https://github.com/GoogleCloudPlatform/microservices-demo)
+  and [opentelemetry-demo](https://github.com/open-telemetry/opentelemetry-demo)
+  at pinned commits, builds Graphify and code-review-graph output in the clones,
+  and checks the dependencies those projects document (for example checkout →
+  payment, cart → redis-cart). Run it locally by pointing
+  `CROSSDEP_REAL_MICROSERVICES_DEMO` and `CROSSDEP_REAL_OTEL_DEMO` at clones;
+  without them the tests skip.
+
+What is not covered by real data: live trace backends and Jira, which need
+credentials (their readers are stubs; use exported files), and topics that
+exist only in code (neither demo declares its Kafka topics in config).
 
 ## Licence
 

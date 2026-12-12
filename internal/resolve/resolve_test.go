@@ -60,3 +60,69 @@ func TestNames(t *testing.T) {
 		t.Fatal(FuzzyKey("payments-service-api"))
 	}
 }
+
+func TestAnalyzeValueRealWorldCases(t *testing.T) {
+	cases := []struct {
+		key, val string
+		want     []Target
+	}{
+		// .NET appsettings: only the last key segment decides whether a value is an address.
+		{"Kestrel.EndpointDefaults.Protocols", "Http2", nil},
+		{"Logging.LogLevel.Default", "Information", nil},
+		{"Logging.Hosting.Lifetime", "Information", nil},
+		{"CartStore.connectionString", "redis-cart:6379", []Target{{Name: "redis-cart", EdgeKind: model.EdgeCache, ToKind: model.KindCache}}},
+		{"Orders.Host", "orders", []Target{{Name: "orders", EdgeKind: model.EdgeNetwork, ToKind: model.KindService}}},
+		// A well-known port beats a guess from the key name.
+		{"CART_SERVICE_ADDR", "redis-cart:6379", []Target{{Name: "redis-cart", EdgeKind: model.EdgeCache, ToKind: model.KindCache}}},
+		{"DB_HOST", "pg:5432", []Target{{Name: "pg", EdgeKind: model.EdgeDatabase, ToKind: model.KindDatabase}}},
+		{"GRPC_UPSTREAM", "inventory:7000", []Target{{Name: "inventory", EdgeKind: model.EdgeGRPC, ToKind: model.KindService}}},
+		{"GRPC_URL", "http://inventory:7000", []Target{{Name: "inventory", EdgeKind: model.EdgeGRPC, ToKind: model.KindService}}},
+		{"TARGET", "dns:///shipping:50051", []Target{{Name: "shipping", EdgeKind: model.EdgeGRPC, ToKind: model.KindService}}},
+		{"JDBC_URL", "jdbc:mysql://db-main:3306/app", []Target{{Name: "db-main", EdgeKind: model.EdgeDatabase, ToKind: model.KindDatabase}}},
+		{"AMQP_URL", "amqp://guest:guest@rabbit:5672", []Target{{Name: "rabbit", EdgeKind: model.EdgeBroker, ToKind: model.KindBroker}}},
+		// Things that are not targets.
+		{"UPSTREAM_HOST", "10.0.0.4:80", nil},
+		{"BASE_URL", "http://${HOST}:80", nil},
+		{"HOME_URL", "https://app.example.com", nil},
+		{"SITE_HOST", "dev.local", nil},
+		{"CLUSTER_URL", "http://orders.shop.svc.cluster.local", []Target{{Name: "orders.shop.svc.cluster.local", EdgeKind: model.EdgeHTTP, ToKind: model.KindService}}},
+		{"TIMEOUT_ADDR", "30", nil},
+		{"REDIS_PASSWORD", "redis:6379", nil},
+		{"CLIENT_ID", "orders:80", nil},
+		{"DESCRIPTION", "talks to orders:80 sometimes", nil},
+		{"LONG_URL", "http://" + string(make([]byte, 3000)), nil},
+		{"TOPIC", "true", nil},
+		{"EVENTS_TOPIC", "kafka://broker:9092", []Target{{Name: "broker", EdgeKind: model.EdgeBroker, ToKind: model.KindBroker}}},
+	}
+	for _, c := range cases {
+		got := AnalyzeValue(c.key, c.val)
+		for i := range got {
+			got[i].Detail = ""
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("AnalyzeValue(%q, %q) = %+v, want %+v", c.key, c.val, got, c.want)
+		}
+	}
+}
+
+func TestCompactAndFuzzyKeys(t *testing.T) {
+	for in, want := range map[string]string{
+		"cartService":     "cart",
+		"cartservice":     "cart",
+		"Cart_Service":    "cart",
+		"product-catalog": "productcatalog",
+		"emailserver":     "email",
+		"payments-api":    "payments",
+		"svc":             "svc",
+	} {
+		if got := CompactKey(in); got != want {
+			t.Errorf("CompactKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if FuzzyKey("orders-svc") != "orders" || FuzzyKey("orders") != "orders" {
+		t.Fatal(FuzzyKey("orders-svc"))
+	}
+	if !IsLocalHost("api.localhost") || IsLocalHost("orders.svc.cluster.local") || !IsLocalHost("printer.local") {
+		t.Fatal("local host rules")
+	}
+}

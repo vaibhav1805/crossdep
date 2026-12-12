@@ -98,6 +98,8 @@ type Batch struct {
 	// lets the store flag static edges that were never seen as possibly dead.
 	ObservedClients []string
 	Warnings        []string
+	// Notes are short facts about what a reader saw, shown after a scan.
+	Notes []string
 }
 
 // Merge appends other into b.
@@ -110,4 +112,5 @@ func (b *Batch) Merge(other *Batch) {
 	b.Evidence = append(b.Evidence, other.Evidence...)
 	b.ObservedClients = append(b.ObservedClients, other.ObservedClients...)
 	b.Warnings = append(b.Warnings, other.Warnings...)
+	b.Notes = append(b.Notes, other.Notes...)
 }

@@ -21,6 +21,9 @@ import (
 type crossLinks struct {
 	reader string
 	pairs  map[[2]string]*pairAcc
+	// seen, placed and cross count links read, links with both ends inside a
+	// scanned service, and links between two different services.
+	seen, placed, cross int
 }
 
 type pairAcc struct {
@@ -32,14 +35,32 @@ type pairAcc struct {
 	commit    string
 }
 
+// note summarises what a code graph held, so an empty result can be told
+// apart from a graph whose paths matched no service.
+func (c *crossLinks) note(b *model.Batch, file string) {
+	msg := fmt.Sprintf("%s %s: %d code links, %d inside known services, %d across services (%d service pairs)",
+		c.reader, filepath.Base(filepath.Dir(file))+"/"+filepath.Base(file), c.seen, c.placed, c.cross, len(c.pairs))
+	if c.seen > 0 && c.placed == 0 {
+		b.Warnings = append(b.Warnings, msg+"; its paths matched no scanned service, check the scan roots")
+		return
+	}
+	b.Notes = append(b.Notes, msg)
+}
+
 func newCrossLinks(reader string) *crossLinks {
 	return &crossLinks{reader: reader, pairs: map[[2]string]*pairAcc{}}
 }
 
 func (c *crossLinks) add(from, to *scope.Service, relation string, conf float64, source string, line int) {
-	if from == nil || to == nil || from == to {
+	c.seen++
+	if from == nil || to == nil {
 		return
 	}
+	c.placed++
+	if from == to {
+		return
+	}
+	c.cross++
 	k := [2]string{from.Name, to.Name}
 	a := c.pairs[k]
 	if a == nil {
@@ -184,6 +205,7 @@ func (g Graphify) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, erro
 			cl.add(owner[l.Source], owner[l.Target], l.Relation, conf, filepath.ToSlash(l.SourceFile), line)
 		}
 		cl.emit(b)
+		cl.note(b, p)
 	}
 	return b, nil
 }
@@ -304,8 +326,12 @@ func (c CodeReviewGraph) readDB(ctx context.Context, sc *scope.Scope, p string, 
 		}
 		cl.add(from, own(toFile), strings.ToLower(kind), 0.6*clamp(conf), filepath.ToSlash(fp), line)
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	cl.emit(b)
-	return rows.Err()
+	cl.note(b, p)
+	return nil
 }
 
 func clamp(f float64) float64 {
