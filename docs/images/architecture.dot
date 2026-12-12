@@ -1,0 +1,37 @@
+digraph architecture {
+  graph [rankdir=LR, fontname="Helvetica", bgcolor="white", pad=0.4, nodesep=0.3, ranksep=0.6, compound=true];
+  node [fontname="Helvetica", fontsize=11, shape=box, style="filled,rounded", color="#3367d6", fillcolor="#e8f0fe"];
+  edge [fontname="Helvetica", fontsize=9, color="#5f6368", fontcolor="#5f6368", arrowsize=0.7];
+
+  subgraph cluster_in {
+    label="Your repos (read-only)"; style="rounded,dashed"; color="#9aa0a6"; fontname="Helvetica"; fontsize=11;
+    contracts [label="Contracts\nOpenAPI · AsyncAPI · proto"];
+    deploy    [label="Deployment\nk8s · Helm · Compose"];
+    config    [label="App config\nenv · application.yml"];
+    source    [label="Source text\naddresses · gRPC stubs"];
+    codegraph [label="Code graphs\nGraphify · code-review-graph", fillcolor="#f1f3f4", color="#5f6368"];
+    extra     [label="Traces · tickets · wiki\n(optional exports)", fillcolor="#f1f3f4", color="#5f6368"];
+  }
+
+  subgraph cluster_model {
+    label="Optional model pass"; style="rounded,dashed"; color="#b06000"; fontname="Helvetica"; fontsize=11;
+    docs  [label="crossdep docs\nstructure docs per service", fillcolor="#fef7e0", color="#b06000"];
+    yaml  [label="crossdep yaml\ncrossdeps.yaml claims", fillcolor="#fef7e0", color="#b06000"];
+    docs -> yaml;
+  }
+
+  readers [label="Readers\nevidence with file:line", fillcolor="#e6f4ea", color="#137333"];
+  verify  [label="Verify\nrule readers check\nevery model claim", fillcolor="#e6f4ea", color="#137333"];
+  resolve [label="Resolve names\naliases · DNS · env keys"];
+  store   [label="SQLite store\ntier 1: service edges\ntier 2: code links\ndoc chunks (FTS + vectors)", shape=cylinder, style=filled, fillcolor="#fef7e0", color="#b06000"];
+  cli     [label="CLI\ndeps · dependents · edge\ngraph · find · conflicts"];
+  mcp     [label="MCP server\nfor coding agents"];
+
+  {contracts deploy config source codegraph extra} -> readers;
+  source -> docs [style=dashed, label="reads code + docs"];
+  yaml -> verify; readers -> verify [style=dashed];
+  readers -> resolve; verify -> resolve;
+  resolve -> store;
+  docs -> store [style=dashed, label="ingest"];
+  store -> cli; store -> mcp;
+}

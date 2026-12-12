@@ -40,6 +40,8 @@ Usage:
   crossdep deps SERVICE [--depth N]    what SERVICE depends on
   crossdep dependents SERVICE [--depth N]  who depends on SERVICE (blast radius)
   crossdep edge FROM TO [--code]       one edge and all its evidence (--code: the code links under it)
+  crossdep graph [--format mermaid|dot] [--service S] [--code]
+                                       draw the graph (Mermaid renders on GitHub; DOT for Graphviz)
   crossdep conflicts [--flag F]        edges where sources disagree
   crossdep mcp                         serve the queries over MCP (stdio)
   crossdep version
@@ -138,6 +140,7 @@ func run(args []string, out io.Writer) error {
 	parallel := fs.Int("parallel", 2, "services described at once")
 	limit := fs.Int("limit", 5, "services to return")
 	mode := fs.String("mode", "", "keyword, semantic or hybrid")
+	format := fs.String("format", "mermaid", "graph output: mermaid or dot")
 	withCode := fs.Bool("code", false, "show code links")
 	var services, check multi
 	fs.Var(&services, "service", "only this service (repeatable)")
@@ -274,6 +277,8 @@ func run(args []string, out io.Writer) error {
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%.2f\n", strings.Join(e.Flags, ","), e.From, e.To, strings.Join(e.EdgeKinds, ","), strings.Join(e.EvidenceKinds, ","), e.Confidence)
 		}
 		return tw.Flush()
+	case "graph":
+		return graphCmd(st, *format, services, *minConf, *withCode, out)
 	case "find":
 		if len(pos) == 0 {
 			return errors.New("find needs a QUERY")
