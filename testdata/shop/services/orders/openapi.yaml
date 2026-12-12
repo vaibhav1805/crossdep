@@ -1,0 +1,12 @@
+openapi: 3.0.3
+info:
+  title: Orders API
+  version: 1.0.0
+servers:
+  - url: http://orders.shop.svc.cluster.local:8080
+  - url: http://localhost:8080
+paths:
+  /orders:
+    post:
+      responses:
+        "201": { description: created }

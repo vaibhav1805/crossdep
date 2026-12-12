@@ -1,0 +1,3 @@
+replicaCount: 2
+cache:
+  redisUrl: redis://orders-cache:6379/0

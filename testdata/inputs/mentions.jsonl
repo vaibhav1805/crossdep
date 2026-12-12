@@ -1,0 +1,2 @@
+{"from": "orders", "to": "payments", "source": "PAY-12", "text": "Plan to retire the direct orders to payments call; move charging to the payment.requested topic."}
+{"from": "web", "to": "orders", "source": "Checkout architecture (Confluence)", "text": "Checkout page calls the orders API."}

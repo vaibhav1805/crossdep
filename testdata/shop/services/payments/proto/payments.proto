@@ -1,0 +1,8 @@
+syntax = "proto3";
+package payments.v1;
+
+service PaymentService {
+  rpc Charge(ChargeRequest) returns (ChargeReply);
+}
+message ChargeRequest { string order_id = 1; }
+message ChargeReply { bool ok = 1; }

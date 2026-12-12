@@ -1,0 +1,11 @@
+# Optional. Put crossdep.yaml at a scan root (or pass --config) when the
+# repo layout doesn't make service boundaries obvious.
+services:
+  - name: orders
+    path: services/orders
+    aliases: [orders-api, orders.shop.svc.cluster.local]
+  - name: payments
+    path: services/payments
+ignore:
+  - "examples/**"
+  - "test/fixtures/**"

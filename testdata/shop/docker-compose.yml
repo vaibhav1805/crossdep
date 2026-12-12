@@ -1,0 +1,18 @@
+services:
+  web:
+    build: ./services/web
+    depends_on: [orders]
+  orders:
+    build: ./services/orders
+    depends_on:
+      orders-db: { condition: service_healthy }
+      kafka: { condition: service_started }
+  notifications:
+    build: ./services/notifications
+    environment:
+      PAYMENT_SETTLED_TOPIC_SUB: payment.settled
+      KAFKA_BROKERS: kafka:9092
+  orders-db:
+    image: postgres:16
+  kafka:
+    image: bitnami/kafka:3.7

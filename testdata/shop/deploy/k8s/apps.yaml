@@ -1,0 +1,75 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    crossdep.io/depends-on: orders
+spec:
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: shop/web
+          env:
+            - name: ORDERS_API_URL
+              value: http://orders.shop.svc.cluster.local:8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: orders, namespace: shop }
+spec:
+  template:
+    metadata: { labels: { app: orders } }
+    spec:
+      containers:
+        - name: orders
+          image: shop/orders
+          envFrom:
+            - configMapRef: { name: orders-config }
+          env:
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: orders-db, key: password } }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: orders-config, namespace: shop }
+data:
+  PAYMENTS_GRPC_ADDR: payments-svc.shop.svc.cluster.local:50051
+  ORDER_EVENTS_TOPIC_OUT: order.created
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payments-svc
+  namespace: shop
+spec:
+  template:
+    metadata: { labels: { app: payments } }
+    spec:
+      containers:
+        - name: payments
+          image: shop/payments
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventory
+  namespace: shop
+spec:
+  template:
+    metadata: { labels: { app: inventory } }
+    spec:
+      containers:
+        - name: inventory
+          image: shop/inventory
+          env:
+            - name: KAFKA_TOPIC_IN
+              value: order.created
+---
+apiVersion: v1
+kind: Secret
+metadata: { name: orders-db, namespace: shop }
+stringData:
+  url: http://leak-only-in-secret:5432

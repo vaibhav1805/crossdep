@@ -1,0 +1,380 @@
+// Package scope walks the repositories to scan, finds the services in them and
+// hands readers file contents. It is the only place that touches the scanned
+// trees, and it only ever reads.
+package scope
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// MaxFileSize caps what any reader may load.
+const MaxFileSize = 2 << 20
+
+// Root is one repository or directory given to scan.
+type Root struct {
+	Path   string
+	Name   string
+	Commit string // HEAD commit when the root is a git work tree
+	Dirty  bool
+}
+
+// Service is a directory that holds one deployable unit.
+type Service struct {
+	Name     string
+	Path     string // absolute
+	Root     *Root
+	Aliases  []string
+	Markers  []string
+	Declared bool // listed in crossdep.yaml
+}
+
+// File is one readable file inside a root.
+type File struct {
+	Abs  string
+	Rel  string // relative to its root, forward slashes
+	Root *Root
+}
+
+// ConfigService lets a user name a service explicitly.
+type ConfigService struct {
+	Name    string   `yaml:"name"`
+	Path    string   `yaml:"path"`
+	Aliases []string `yaml:"aliases"`
+}
+
+// Config is the optional crossdep.yaml.
+type Config struct {
+	Services []ConfigService `yaml:"services"`
+	Ignore   []string        `yaml:"ignore"` // path globs relative to a root
+}
+
+// Scope is everything a scan may look at.
+type Scope struct {
+	Roots    []*Root
+	Services []*Service
+	Files    []File
+	Config   Config
+	Skipped  []string // secret files skipped, for the scan report
+}
+
+var skipDirs = map[string]bool{
+	".git": true, "node_modules": true, "vendor": true, "dist": true, "build": true, "target": true,
+	".venv": true, "venv": true, "__pycache__": true, ".terraform": true, ".idea": true, ".vscode": true,
+	".crossdep": true,
+}
+
+var markers = []string{"go.mod", "package.json", "pyproject.toml", "setup.py", "requirements.txt", "pom.xml", "build.gradle", "build.gradle.kts", "Cargo.toml", "Dockerfile", "Gemfile", "composer.json", "crossdep.service"}
+
+// envTemplate matches env files that are meant to be committed without values.
+var envTemplate = regexp.MustCompile(`(?i)\.env\.(example|sample|template|dist|defaults)$|^(example|sample)\.env$`)
+
+// IsSecretFile reports files that are never opened.
+func IsSecretFile(name string) bool {
+	base := strings.ToLower(filepath.Base(name))
+	if envTemplate.MatchString(base) {
+		return false
+	}
+	if base == ".env" || strings.HasPrefix(base, ".env.") || strings.HasSuffix(base, ".env") {
+		return true
+	}
+	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".crt", ".cer", ".der", ".gpg", ".asc", ".kdbx", ".tfstate", ".tfvars"} {
+		if strings.HasSuffix(base, ext) {
+			return true
+		}
+	}
+	return strings.HasPrefix(base, "id_rsa") || strings.HasPrefix(base, "id_ed25519") || strings.HasPrefix(base, "id_ecdsa") ||
+		base == ".npmrc" || base == ".pypirc" || base == ".netrc" || base == "credentials" || base == "credentials.json" ||
+		strings.Contains(base, "secret")
+}
+
+// New builds a scope over the given roots. configPath may be empty; when it
+// is, a crossdep.yaml at the top of the first root is used if present.
+func New(roots []string, configPath string) (*Scope, error) {
+	s := &Scope{}
+	for _, r := range roots {
+		abs, err := filepath.Abs(r)
+		if err != nil {
+			return nil, err
+		}
+		st, err := os.Stat(abs)
+		if err != nil {
+			return nil, err
+		}
+		if !st.IsDir() {
+			return nil, fmt.Errorf("%s is not a directory", r)
+		}
+		root := &Root{Path: abs, Name: filepath.Base(abs)}
+		root.Commit, root.Dirty = gitHead(abs)
+		s.Roots = append(s.Roots, root)
+	}
+	if configPath == "" && len(s.Roots) > 0 {
+		p := filepath.Join(s.Roots[0].Path, "crossdep.yaml")
+		if _, err := os.Stat(p); err == nil {
+			configPath = p
+		}
+	}
+	if configPath != "" {
+		b, err := os.ReadFile(configPath)
+		if err != nil {
+			return nil, err
+		}
+		if err := yaml.Unmarshal(b, &s.Config); err != nil {
+			return nil, fmt.Errorf("%s: %w", configPath, err)
+		}
+	}
+	for _, root := range s.Roots {
+		if err := s.walk(root); err != nil {
+			return nil, err
+		}
+	}
+	s.finishServices()
+	return s, nil
+}
+
+func (s *Scope) ignored(root *Root, rel string) bool {
+	for _, g := range s.Config.Ignore {
+		if ok, _ := filepath.Match(g, rel); ok {
+			return true
+		}
+		if strings.HasPrefix(rel, strings.TrimSuffix(g, "/**")+"/") && strings.HasSuffix(g, "/**") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Scope) walk(root *Root) error {
+	candidates := map[string][]string{}
+	err := filepath.WalkDir(root.Path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil // unreadable entries are skipped, never fatal
+		}
+		rel, _ := filepath.Rel(root.Path, p)
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if p != root.Path && (skipDirs[d.Name()] || s.ignored(root, rel)) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() {
+			return nil // never follow links out of the tree
+		}
+		if s.ignored(root, rel) {
+			return nil
+		}
+		if IsSecretFile(d.Name()) {
+			s.Skipped = append(s.Skipped, filepath.Join(root.Name, rel))
+			return nil
+		}
+		for _, m := range markers {
+			if d.Name() == m {
+				dir := filepath.Dir(p)
+				candidates[dir] = append(candidates[dir], m)
+			}
+		}
+		s.Files = append(s.Files, File{Abs: p, Rel: rel, Root: root})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	declared := map[string]bool{}
+	for _, cs := range s.Config.Services {
+		dir := filepath.Join(root.Path, filepath.FromSlash(cs.Path))
+		if _, err := os.Stat(dir); err != nil {
+			continue
+		}
+		declared[dir] = true
+		s.Services = append(s.Services, &Service{Name: cs.Name, Path: dir, Root: root, Aliases: cs.Aliases, Declared: true})
+	}
+	for dir, ms := range candidates {
+		if declared[dir] {
+			continue
+		}
+		svc := &Service{Path: dir, Root: root, Markers: ms}
+		svc.Name, svc.Aliases = nameService(dir, ms)
+		s.Services = append(s.Services, svc)
+	}
+	return nil
+}
+
+// finishServices drops workspace directories that only contain other services
+// (a monorepo root with a package.json, for example) unless the user declared them.
+func (s *Scope) finishServices() {
+	var keep []*Service
+	for _, a := range s.Services {
+		container := false
+		if !a.Declared {
+			for _, b := range s.Services {
+				if a != b && strings.HasPrefix(b.Path, a.Path+string(filepath.Separator)) {
+					container = true
+					break
+				}
+			}
+		}
+		if !container {
+			keep = append(keep, a)
+		}
+	}
+	sort.Slice(keep, func(i, j int) bool { return keep[i].Path < keep[j].Path })
+	s.Services = keep
+}
+
+var (
+	goModule   = regexp.MustCompile(`(?m)^module\s+(\S+)`)
+	pyName     = regexp.MustCompile(`(?m)^\s*name\s*=\s*["']([^"']+)["']`)
+	mavenArtID = regexp.MustCompile(`<artifactId>([^<]+)</artifactId>`)
+)
+
+func nameService(dir string, ms []string) (string, []string) {
+	name := filepath.Base(dir)
+	var aliases []string
+	add := func(a string) {
+		if a != "" && a != name {
+			aliases = append(aliases, a)
+		}
+	}
+	read := func(f string) []byte {
+		b, err := readCapped(filepath.Join(dir, f))
+		if err != nil {
+			return nil
+		}
+		return b
+	}
+	for _, m := range ms {
+		switch m {
+		case "go.mod":
+			if mm := goModule.FindSubmatch(read(m)); mm != nil {
+				mod := string(mm[1])
+				add(mod)
+				parts := strings.Split(mod, "/")
+				last := parts[len(parts)-1]
+				if regexp.MustCompile(`^v\d+$`).MatchString(last) && len(parts) > 1 {
+					last = parts[len(parts)-2]
+				}
+				add(last)
+			}
+		case "package.json":
+			var pj struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(read(m), &pj) == nil {
+				add(pj.Name)
+			}
+		case "pyproject.toml", "setup.py":
+			if mm := pyName.FindSubmatch(read(m)); mm != nil {
+				add(string(mm[1]))
+			}
+		case "pom.xml":
+			if mm := mavenArtID.FindSubmatch(read(m)); mm != nil {
+				add(string(mm[1]))
+			}
+		}
+	}
+	return name, aliases
+}
+
+// Owner returns the deepest service whose directory holds path, or nil.
+func (s *Scope) Owner(abs string) *Service {
+	var best *Service
+	for _, svc := range s.Services {
+		if abs == svc.Path || strings.HasPrefix(abs, svc.Path+string(filepath.Separator)) {
+			if best == nil || len(svc.Path) > len(best.Path) {
+				best = svc
+			}
+		}
+	}
+	return best
+}
+
+// RootOf returns the root that holds abs, or nil.
+func (s *Scope) RootOf(abs string) *Root {
+	for _, r := range s.Roots {
+		if abs == r.Path || strings.HasPrefix(abs, r.Path+string(filepath.Separator)) {
+			return r
+		}
+	}
+	return nil
+}
+
+// ServiceByDir returns the service rooted exactly at dir.
+func (s *Scope) ServiceByDir(dir string) *Service {
+	for _, svc := range s.Services {
+		if svc.Path == dir {
+			return svc
+		}
+	}
+	return nil
+}
+
+// Read loads a file that the scope listed. Secret files and big files are refused.
+func (s *Scope) Read(f File) ([]byte, error) {
+	if IsSecretFile(f.Abs) {
+		return nil, errors.New("secret file refused")
+	}
+	return readCapped(f.Abs)
+}
+
+func readCapped(p string) ([]byte, error) {
+	st, err := os.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+	if st.Size() > MaxFileSize {
+		return nil, fmt.Errorf("%s: larger than %d bytes", p, MaxFileSize)
+	}
+	return os.ReadFile(p)
+}
+
+// ReadExternal reads a file given on the command line (a Graphify export, a
+// telemetry dump). It applies the same size and secret rules.
+func ReadExternal(p string, max int64) ([]byte, error) {
+	if IsSecretFile(p) {
+		return nil, errors.New("secret file refused")
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+	if st.Size() > max {
+		return nil, fmt.Errorf("%s: larger than %d bytes", p, max)
+	}
+	return os.ReadFile(p)
+}
+
+// Lines splits content into lines for line-number reporting.
+func Lines(b []byte) []string {
+	var out []string
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	sc.Buffer(make([]byte, 1024*1024), 1024*1024)
+	for sc.Scan() {
+		out = append(out, sc.Text())
+	}
+	return out
+}
+
+// gitHead returns HEAD and whether the tree has uncommitted changes. It runs
+// only read-only git commands and returns empty values outside a work tree.
+func gitHead(dir string) (string, bool) {
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "--verify", "-q", "HEAD").Output()
+	if err != nil {
+		return "", false
+	}
+	head := strings.TrimSpace(string(out))
+	st, err := exec.Command("git", "-C", dir, "status", "--porcelain", "--untracked-files=no").Output()
+	return head, err == nil && len(bytes.TrimSpace(st)) > 0
+}

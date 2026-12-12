@@ -1,0 +1,6 @@
+# HELP traces_service_graph_request_total Total count of requests between two nodes
+# TYPE traces_service_graph_request_total counter
+traces_service_graph_request_total{client="web",server="orders",connection_type=""} 1200
+traces_service_graph_request_total{client="orders",server="payments-svc",connection_type=""} 800
+traces_service_graph_request_total{client="orders",server="orders-db",connection_type="database"} 950
+traces_service_graph_request_total{client="inventory",server="orders",connection_type=""} 300

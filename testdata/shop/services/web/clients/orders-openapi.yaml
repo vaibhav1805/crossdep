@@ -1,0 +1,10 @@
+openapi: 3.0.3
+info:
+  title: Orders API
+  version: 1.0.0
+  x-service-name: orders
+paths:
+  /orders:
+    post:
+      responses:
+        "201": { description: created }

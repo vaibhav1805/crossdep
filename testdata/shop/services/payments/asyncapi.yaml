@@ -1,0 +1,11 @@
+asyncapi: 2.6.0
+info:
+  title: Payments events
+  version: 0.3.0
+channels:
+  order.created:
+    publish:
+      message: { name: OrderCreated }
+  payment.settled:
+    subscribe:
+      message: { name: PaymentSettled }

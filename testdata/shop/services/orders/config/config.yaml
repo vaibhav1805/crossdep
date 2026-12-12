@@ -1,0 +1,6 @@
+server:
+  port: 8080
+payments:
+  grpc_addr: payments:50051
+database:
+  url: postgres://orders_user:hunter2@orders-db:5432/orders
