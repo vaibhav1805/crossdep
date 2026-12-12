@@ -8,6 +8,11 @@ package main
 //
 //	CROSSDEP_REAL_MICROSERVICES_DEMO  GoogleCloudPlatform/microservices-demo @ d2e4dbdd50def1eb3afd8a73e0900628fd95fa53
 //	CROSSDEP_REAL_OTEL_DEMO           open-telemetry/opentelemetry-demo     @ bc82e79f8e7224c4604e9f6bf1df2d81cd471d73
+//	CROSSDEP_REAL_TRAIN_TICKET        FudanSELab/train-ticket               @ 313886e99befb94be6cd45f085c98e0019f59829
+//	CROSSDEP_REAL_ROBOT_SHOP          instana/robot-shop                    @ 55292e2199f2fb00a165b1f7d3045fe7f8922038
+//	CROSSDEP_REAL_PETCLINIC           spring-petclinic/spring-petclinic-microservices @ 13ada3ceb08d51569ce8a0fbb20f34ca64a6ef8c
+//
+// testdata/real/*.yaml holds the expected edges for each repo (accuracy_test.go).
 
 import (
 	"os"

@@ -1,0 +1,31 @@
+# Expected service dependencies for instana/robot-shop.
+# Source: the architecture section of the project's README and the
+# service URLs each service reads (web/default.conf.template proxy routes,
+# connection strings in each service's code).
+repo: instana/robot-shop
+commit: 55292e2199f2fb00a165b1f7d3045fe7f8922038
+env: CROSSDEP_REAL_ROBOT_SHOP
+complete: [web, cart, catalogue, user, payment, shipping, ratings, dispatch]
+edges:
+  - web -> cart
+  - web -> catalogue
+  - web -> payment
+  - web -> ratings
+  - web -> shipping
+  - web -> user
+  - cart -> catalogue
+  - cart -> redis
+  - catalogue -> mongo
+  - user -> mongo
+  - user -> redis
+  - payment -> cart
+  - payment -> user
+  - payment -> rabbitmq
+  - shipping -> cart
+  - shipping -> mysql
+  - ratings -> catalogue
+  - ratings -> mysql
+  - dispatch -> rabbitmq
+  - load -> web
+min_recall: 0.95
+min_precision: 0.95

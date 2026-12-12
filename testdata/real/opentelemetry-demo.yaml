@@ -1,0 +1,46 @@
+# Expected service dependencies for open-telemetry/opentelemetry-demo.
+# Source: the service diagram on the project's architecture page
+# (opentelemetry.io/docs/demo/architecture) and depends_on in
+# docker-compose.yml. Telemetry, feature-flag and agent-management targets
+# are left out: every service talks to them, and the diagram does not draw it.
+repo: open-telemetry/opentelemetry-demo
+commit: bc82e79f8e7224c4604e9f6bf1df2d81cd471d73
+env: CROSSDEP_REAL_OTEL_DEMO
+complete: [frontend, checkout, cart, recommendation, shipping, accounting, fraud-detection, currency, email, payment, quote, ad, product-catalog, load-generator]
+ignore_targets: [otel-collector, flagd, opamp-server, jaeger]
+edges:
+  - frontend -> ad
+  - frontend -> cart
+  - frontend -> checkout
+  - frontend -> currency
+  - frontend -> product-catalog
+  - frontend -> quote
+  - frontend -> recommendation
+  - frontend -> shipping
+  - frontend -> image-provider
+  - frontend-proxy -> frontend
+  - frontend-proxy -> flagd-ui
+  - frontend-proxy -> grafana
+  - frontend-proxy -> jaeger
+  - frontend-proxy -> load-generator
+  - checkout -> cart
+  - checkout -> currency
+  - checkout -> email
+  - checkout -> kafka
+  - checkout -> payment
+  - checkout -> product-catalog
+  - checkout -> shipping
+  - cart -> valkey-cart
+  - recommendation -> product-catalog
+  - shipping -> quote
+  - accounting -> kafka
+  - fraud-detection -> kafka
+  - product-catalog -> astronomy-db
+  - load-generator -> frontend
+  - load-generator -> agent
+  - agent -> product-catalog
+  - agent -> mcp
+  - chatbot -> agent
+  - mcp -> frontend
+min_recall: 0.9
+min_precision: 0.9

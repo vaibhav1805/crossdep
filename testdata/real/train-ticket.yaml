@@ -1,0 +1,55 @@
+# Expected service dependencies for FudanSELab/train-ticket, for a sample of
+# services. Source: the service names each service passes to getServiceUrl in
+# its Java code, the *_SERVICE_HOST URLs in its application.yml, and its
+# MySQL datasource when that has a host name (ts-order-service defaults to an
+# IP, so its database has no name to find). nacos, the service registry, is
+# left out.
+repo: FudanSELab/train-ticket
+commit: 313886e99befb94be6cd45f085c98e0019f59829
+env: CROSSDEP_REAL_TRAIN_TICKET
+complete: [ts-preserve-service, ts-cancel-service, ts-travel-service, ts-inside-payment-service, ts-food-service, ts-admin-order-service, ts-order-service]
+ignore_targets: [nacos]
+edges:
+  # ts-preserve-service: service/PreserveServiceImpl.java
+  - ts-preserve-service -> ts-assurance-service
+  - ts-preserve-service -> ts-basic-service
+  - ts-preserve-service -> ts-consign-service
+  - ts-preserve-service -> ts-contacts-service
+  - ts-preserve-service -> ts-food-service
+  - ts-preserve-service -> ts-order-service
+  - ts-preserve-service -> ts-seat-service
+  - ts-preserve-service -> ts-security-service
+  - ts-preserve-service -> ts-station-service
+  - ts-preserve-service -> ts-travel-service
+  - ts-preserve-service -> ts-user-service
+  # ts-cancel-service: service/CancelServiceImpl.java
+  - ts-cancel-service -> ts-inside-payment-service
+  - ts-cancel-service -> ts-notification-service
+  - ts-cancel-service -> ts-order-other-service
+  - ts-cancel-service -> ts-order-service
+  - ts-cancel-service -> ts-user-service
+  # ts-travel-service: service/TravelServiceImpl.java, application.yml
+  - ts-travel-service -> ts-basic-service
+  - ts-travel-service -> ts-route-service
+  - ts-travel-service -> ts-seat-service
+  - ts-travel-service -> ts-train-service
+  - ts-travel-service -> ts-order-service
+  - ts-travel-service -> ts-travel-mysql
+  # ts-inside-payment-service
+  - ts-inside-payment-service -> ts-order-other-service
+  - ts-inside-payment-service -> ts-order-service
+  - ts-inside-payment-service -> ts-payment-service
+  - ts-inside-payment-service -> ts-inside-payment-mysql
+  # ts-food-service
+  - ts-food-service -> ts-station-food-service
+  - ts-food-service -> ts-train-food-service
+  - ts-food-service -> ts-travel-service
+  - ts-food-service -> ts-station-service
+  - ts-food-service -> ts-food-mysql
+  # ts-admin-order-service
+  - ts-admin-order-service -> ts-order-other-service
+  - ts-admin-order-service -> ts-order-service
+  # ts-order-service
+  - ts-order-service -> ts-station-service
+min_recall: 0.9
+min_precision: 0.9

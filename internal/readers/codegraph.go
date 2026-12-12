@@ -49,6 +49,11 @@ func (c *crossLinks) note(b *model.Batch, file string) {
 		b.Warnings = append(b.Warnings, msg+"; its paths matched no scanned service, check the scan roots")
 		return
 	}
+	if c.placed > 0 && c.cross == 0 {
+		// The usual case: services call each other over the network, which a
+		// code graph cannot see. Service edges come from the other readers.
+		msg += "; services here talk over the network, not through shared code, so service edges come from contracts, config and code addresses"
+	}
 	b.Notes = append(b.Notes, msg)
 }
 

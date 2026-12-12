@@ -1,0 +1,29 @@
+# Expected service dependencies for GoogleCloudPlatform/microservices-demo.
+# Source: the architecture diagram and service table in the project's README,
+# checked against the gRPC clients each service creates.
+repo: GoogleCloudPlatform/microservices-demo
+commit: d2e4dbdd50def1eb3afd8a73e0900628fd95fa53
+env: CROSSDEP_REAL_MICROSERVICES_DEMO
+# Services whose outgoing edges are all listed below. Precision is measured
+# only over edges found from these services.
+complete: [frontend, checkoutservice, recommendationservice, cartservice, loadgenerator]
+edges:
+  - frontend -> adservice
+  - frontend -> cartservice
+  - frontend -> checkoutservice
+  - frontend -> currencyservice
+  - frontend -> productcatalogservice
+  - frontend -> recommendationservice
+  - frontend -> shippingservice
+  - frontend -> shoppingassistantservice
+  - checkoutservice -> cartservice
+  - checkoutservice -> currencyservice
+  - checkoutservice -> emailservice
+  - checkoutservice -> paymentservice
+  - checkoutservice -> productcatalogservice
+  - checkoutservice -> shippingservice
+  - recommendationservice -> productcatalogservice
+  - cartservice -> redis-cart
+  - loadgenerator -> frontend
+min_recall: 0.95
+min_precision: 0.95

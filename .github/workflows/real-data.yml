@@ -18,6 +18,10 @@ permissions:
 env:
   MICROSERVICES_DEMO_SHA: d2e4dbdd50def1eb3afd8a73e0900628fd95fa53
   OTEL_DEMO_SHA: bc82e79f8e7224c4604e9f6bf1df2d81cd471d73
+  TRAIN_TICKET_SHA: 313886e99befb94be6cd45f085c98e0019f59829
+  ROBOT_SHOP_SHA: 55292e2199f2fb00a165b1f7d3045fe7f8922038
+  PETCLINIC_SHA: 13ada3ceb08d51569ce8a0fbb20f34ca64a6ef8c
+  REPOS: microservices-demo opentelemetry-demo train-ticket robot-shop spring-petclinic-microservices
 
 jobs:
   real:
@@ -42,6 +46,9 @@ jobs:
           }
           fetch https://github.com/GoogleCloudPlatform/microservices-demo "$MICROSERVICES_DEMO_SHA" "$RUNNER_TEMP/microservices-demo"
           fetch https://github.com/open-telemetry/opentelemetry-demo "$OTEL_DEMO_SHA" "$RUNNER_TEMP/opentelemetry-demo"
+          fetch https://github.com/FudanSELab/train-ticket "$TRAIN_TICKET_SHA" "$RUNNER_TEMP/train-ticket"
+          fetch https://github.com/instana/robot-shop "$ROBOT_SHOP_SHA" "$RUNNER_TEMP/robot-shop"
+          fetch https://github.com/spring-petclinic/spring-petclinic-microservices "$PETCLINIC_SHA" "$RUNNER_TEMP/spring-petclinic-microservices"
 
       - name: Install Graphify and code-review-graph
         run: python -m pip install --quiet graphifyy code-review-graph
@@ -51,10 +58,10 @@ jobs:
         # reported but does not stop the run, because the scan must also work
         # without code graphs.
         run: |
-          for repo in microservices-demo opentelemetry-demo; do
+          for repo in $REPOS; do
             dir="$RUNNER_TEMP/$repo"
-            (cd "$dir" && graphify update . --no-cluster) || echo "::warning::graphify failed on $repo"
-            (cd "$dir" && code-review-graph build) || echo "::warning::code-review-graph failed on $repo"
+            (cd "$dir" && timeout 600 graphify update . --no-cluster) || echo "::warning::graphify failed on $repo"
+            (cd "$dir" && timeout 600 code-review-graph build) || echo "::warning::code-review-graph failed on $repo"
             ls "$dir/graphify-out" "$dir/.code-review-graph" 2>/dev/null || true
           done
 
@@ -62,13 +69,28 @@ jobs:
         env:
           CROSSDEP_REAL_MICROSERVICES_DEMO: ${{ runner.temp }}/microservices-demo
           CROSSDEP_REAL_OTEL_DEMO: ${{ runner.temp }}/opentelemetry-demo
+          CROSSDEP_REAL_TRAIN_TICKET: ${{ runner.temp }}/train-ticket
+          CROSSDEP_REAL_ROBOT_SHOP: ${{ runner.temp }}/robot-shop
+          CROSSDEP_REAL_PETCLINIC: ${{ runner.temp }}/spring-petclinic-microservices
+          CROSSDEP_REAL_REPORT: ${{ runner.temp }}/accuracy.md
         run: go test -count=1 -run Real -v ./cmd/crossdep/
+
+      - name: Accuracy table
+        if: always()
+        run: |
+          {
+            echo "## Accuracy against each project's documented dependencies"
+            echo
+            echo "| Repo | Edges found | Expected | Recall | Precision | Missed |"
+            echo "|---|---|---|---|---|---|"
+            cat "$RUNNER_TEMP/accuracy.md" 2>/dev/null || echo "| (no results) | | | | | |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Scan report
         if: always()
         run: |
           go build -o crossdep ./cmd/crossdep
-          for repo in microservices-demo opentelemetry-demo; do
+          for repo in $REPOS; do
             echo "## $repo" >> "$GITHUB_STEP_SUMMARY"
             ./crossdep scan "$RUNNER_TEMP/$repo" --db "$RUNNER_TEMP/$repo.db" | tee -a "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"

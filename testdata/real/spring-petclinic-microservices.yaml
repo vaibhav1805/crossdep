@@ -1,0 +1,33 @@
+# Expected service dependencies for spring-petclinic/spring-petclinic-microservices.
+# Source: the architecture diagram in the project's README, the gateway
+# routes in spring-petclinic-api-gateway, and each service's bootstrap
+# config (config server import, Eureka registration).
+repo: spring-petclinic/spring-petclinic-microservices
+commit: 13ada3ceb08d51569ce8a0fbb20f34ca64a6ef8c
+env: CROSSDEP_REAL_PETCLINIC
+complete:
+  - spring-petclinic-api-gateway
+  - spring-petclinic-customers-service
+  - spring-petclinic-vets-service
+  - spring-petclinic-visits-service
+  - spring-petclinic-genai-service
+  - spring-petclinic-admin-server
+edges:
+  - spring-petclinic-api-gateway -> spring-petclinic-customers-service
+  - spring-petclinic-api-gateway -> spring-petclinic-vets-service
+  - spring-petclinic-api-gateway -> spring-petclinic-visits-service
+  - spring-petclinic-api-gateway -> spring-petclinic-genai-service
+  - spring-petclinic-api-gateway -> spring-petclinic-config-server
+  - spring-petclinic-api-gateway -> spring-petclinic-discovery-server
+  - spring-petclinic-customers-service -> spring-petclinic-config-server
+  - spring-petclinic-customers-service -> spring-petclinic-discovery-server
+  - spring-petclinic-vets-service -> spring-petclinic-config-server
+  - spring-petclinic-vets-service -> spring-petclinic-discovery-server
+  - spring-petclinic-visits-service -> spring-petclinic-config-server
+  - spring-petclinic-visits-service -> spring-petclinic-discovery-server
+  - spring-petclinic-genai-service -> spring-petclinic-config-server
+  - spring-petclinic-genai-service -> spring-petclinic-discovery-server
+  - spring-petclinic-admin-server -> spring-petclinic-config-server
+  - spring-petclinic-admin-server -> spring-petclinic-discovery-server
+min_recall: 0.9
+min_precision: 0.9
