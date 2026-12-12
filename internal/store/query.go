@@ -90,7 +90,8 @@ func (s *Store) Resolve(name string) (string, error) {
 // Nodes lists nodes, optionally filtered by kind.
 func (s *Store) Nodes(kind string) ([]NodeInfo, error) {
 	q := `SELECT n.id, n.kind, COALESCE(n.path,''), COALESCE(n.repo,''), COALESCE(n.commit_sha,''), n.origin,
-	  (SELECT COUNT(*) FROM edges e WHERE e.to_id=n.id), (SELECT COUNT(*) FROM edges e WHERE e.from_id=n.id)
+	  (SELECT COUNT(*) FROM edges e WHERE e.to_id=n.id AND ` + s.edgeFilter("e") + `),
+	  (SELECT COUNT(*) FROM edges e WHERE e.from_id=n.id AND ` + s.edgeFilter("e") + `)
 	  FROM nodes n`
 	var args []any
 	if kind != "" {
@@ -153,7 +154,7 @@ func splitList(s string) []string {
 const edgeCols = `e.from_id, e.to_id, n.kind, e.edge_kinds, e.evidence_kinds, e.confidence, e.evidence_count, e.flags`
 
 func (s *Store) outgoing(id string) ([]Edge, error) {
-	rows, err := s.DB.Query(`SELECT `+edgeCols+` FROM edges e JOIN nodes n ON n.id=e.to_id WHERE e.from_id=?`, id)
+	rows, err := s.DB.Query(`SELECT `+edgeCols+` FROM edges e JOIN nodes n ON n.id=e.to_id WHERE e.from_id=? AND `+s.edgeFilter("e"), id)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +162,7 @@ func (s *Store) outgoing(id string) ([]Edge, error) {
 }
 
 func (s *Store) incoming(id string) ([]Edge, error) {
-	rows, err := s.DB.Query(`SELECT `+edgeCols+` FROM edges e JOIN nodes n ON n.id=e.to_id WHERE e.to_id=?`, id)
+	rows, err := s.DB.Query(`SELECT `+edgeCols+` FROM edges e JOIN nodes n ON n.id=e.to_id WHERE e.to_id=? AND `+s.edgeFilter("e"), id)
 	if err != nil {
 		return nil, err
 	}
@@ -361,7 +362,7 @@ func (s *Store) EdgeEvidence(from, to string) (*EdgeDetail, error) {
 
 // flagOrder ranks flags by how much a reader should care.
 var flagOrder = map[string]int{"undeclared": 0, "possibly-dead": 1, "retiring-mentioned": 2, "no-known-producer": 3, "no-known-consumer": 4,
-	"ambiguous-alias": 5, "unresolved-target": 6, "model-only": 7, "mentioned-only": 8, "fuzzy-match": 9, "cross-repo": 10}
+	"ambiguous-alias": 5, "unresolved-target": 6, "model-only": 7, "mentioned-only": 8, "fuzzy-match": 9, "cross-repo": 10, "start-order": 11}
 
 // Conflicts returns flagged edges, most important first. flag filters to one flag.
 func (s *Store) Conflicts(flag string) ([]Edge, error) {
@@ -375,6 +376,9 @@ func (s *Store) Conflicts(flag string) ([]Edge, error) {
 	}
 	var out []Edge
 	for _, e := range all {
+		if flag == "" && !s.StartOrder && len(e.Flags) == 1 && e.Flags[0] == "start-order" {
+			continue // start order is not a conflict; ask for it with --flag start-order
+		}
 		if flag == "" || contains(e.Flags, flag) {
 			out = append(out, e)
 		}

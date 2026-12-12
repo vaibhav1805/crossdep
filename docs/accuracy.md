@@ -11,7 +11,7 @@ with no model pass and no runtime data. The test code is
 
 ## Method
 
-### Five public systems at pinned commits
+### Seven public systems at pinned commits
 
 | Repository | Commit | Clone path variable |
 |---|---|---|
@@ -20,12 +20,15 @@ with no model pass and no runtime data. The test code is
 | [instana/robot-shop](https://github.com/instana/robot-shop) | `55292e2199f2fb00a165b1f7d3045fe7f8922038` | `CROSSDEP_REAL_ROBOT_SHOP` |
 | [spring-petclinic/spring-petclinic-microservices](https://github.com/spring-petclinic/spring-petclinic-microservices) | `13ada3ceb08d51569ce8a0fbb20f34ca64a6ef8c` | `CROSSDEP_REAL_PETCLINIC` |
 | [FudanSELab/train-ticket](https://github.com/FudanSELab/train-ticket) | `313886e99befb94be6cd45f085c98e0019f59829` | `CROSSDEP_REAL_TRAIN_TICKET` |
+| [DescartesResearch/TeaStore](https://github.com/DescartesResearch/TeaStore) | `34b37f7e7be433ce72d5f9455e66922a13116749` | `CROSSDEP_REAL_TEASTORE` |
+| [dotnet/eShop](https://github.com/dotnet/eShop) | `f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd` | `CROSSDEP_REAL_ESHOP` |
 
 Pinning the commits means a change in the numbers comes from a change in
-crossdep, not in the repos. Together the five mix languages (Go, Java,
+crossdep, not in the repos. Together the seven mix languages (Go, Java,
 Python, Node, C# and others) and ways of declaring links: Kubernetes
-manifests, Helm charts, compose files, gRPC contracts, Spring config, nginx
-proxy config and service addresses written in code.
+manifests, Helm charts, compose files, gRPC contracts, Spring config, Spring
+Cloud discovery, nginx proxy config, a .NET Aspire AppHost, a shared registry
+enum (TeaStore) and service addresses written in code.
 
 ### Truth files
 
@@ -52,16 +55,18 @@ min_precision: 0.95
 | `edges` | Expected edges, `from -> to`, using crossdep's node ids. |
 | `complete` | Services whose outgoing edges are **all** listed in `edges`. |
 | `ignore_targets` | Infrastructure targets left out on purpose, such as the telemetry collector, feature-flag service and trace UI in the OpenTelemetry demo, or the `nacos` registry in train-ticket. Every service talks to them and the projects' own diagrams do not draw them. |
-| `min_recall`, `min_precision` | Thresholds below which the test fails: 0.95 for microservices-demo and robot-shop, 0.9 for the other three. |
+| `min_recall`, `min_precision` | Thresholds below which the test fails: 0.95 recall for microservices-demo, robot-shop, TeaStore and eShop, 0.9 for the others. |
 
 The train-ticket truth file covers a sample of seven services out of the
-dozens in the repo. The other four aim to cover the services their projects
+dozens in the repo. The other six aim to cover the services their projects
 document, but in every file only the services in `complete` are judged for
 precision.
 
 ### Scores
 
-The test scans the clone and reads every edge from the `edges` table.
+The test scans the clone and reads every edge from the `edges` table,
+leaving out start-order links (a compose `depends_on` that nothing else
+backs), as every query does by default.
 
 - **Recall** = expected edges found / expected edges. Every edge in
   `edges` counts.
@@ -79,7 +84,7 @@ case, so the reported numbers mean what they say.
 `.github/workflows/real-data.yml` runs on pull requests, pushes to `main`,
 weekly and on demand. It:
 
-1. clones the five repos at the pinned commits;
+1. clones the seven repos at the pinned commits;
 2. installs Graphify and code-review-graph and builds a code graph in each
    clone (code-only builds that call no model; a failure is reported as a
    warning and the run goes on, because a scan must also work without code
@@ -98,15 +103,26 @@ At the pinned commits:
 | Repository | Edges found | Expected | Judged for precision | Recall | Precision |
 |---|---|---|---|---|---|
 | GoogleCloudPlatform/microservices-demo | 17 | 17 | 17 | 1.00 | 1.00 |
-| open-telemetry/opentelemetry-demo | 70 | 33 | 24 | 1.00 | 1.00 |
+| open-telemetry/opentelemetry-demo | 62 | 30 | 21 | 0.93 | 1.00 |
 | instana/robot-shop | 20 | 20 | 19 | 1.00 | 1.00 |
-| spring-petclinic/spring-petclinic-microservices | 18 | 16 | 16 | 1.00 | 1.00 |
-| FudanSELab/train-ticket | 194 | 34 | 34 | 1.00 | 1.00 |
+| spring-petclinic/spring-petclinic-microservices | 25 | 18 | 18 | 1.00 | 1.00 |
+| FudanSELab/train-ticket | 193 | 34 | 34 | 1.00 | 1.00 |
+| DescartesResearch/TeaStore | 18 | 18 | 18 | 1.00 | 1.00 |
+| dotnet/eShop | 26 | 25 | 25 | 1.00 | 1.00 |
 
 "Edges found" is every edge in the database, including edges to databases,
 caches, brokers and infrastructure, and edges from services the truth file
 does not cover. "Judged for precision" is the subset that the precision
 score looks at.
+
+The two OpenTelemetry edges missed are `frontend-proxy -> load-generator` and
+`mcp -> frontend`. Both addresses are set only in the demo's `.env` file,
+which crossdep never reads because `.env` files can hold secrets. The truth
+file keeps them so the gap stays visible. Earlier versions of this table
+scored 1.00 on that repo because they counted every compose `depends_on` as a
+call; the truth file now follows the project's architecture page and code,
+and edges such as `agent -> product-catalog` that exist only as start order
+were taken out.
 
 The graph crossdep draws for robot-shop (`crossdep graph --format dot`,
 rendered with Graphviz by `scripts/render-diagrams.sh`):
@@ -145,8 +161,8 @@ Read these numbers with the following in mind.
   say the documented structure is the whole truth. Use `--observed` with a
   trace export to test that.
 - **Precision depends on which services are marked complete.** Only edges
-  from `complete` services are judged. In the OpenTelemetry demo 24 of 70
-  found edges are judged; in train-ticket 34 of 194. Unexpected edges from
+  from `complete` services are judged. In the OpenTelemetry demo 21 of 62
+  found edges are judged; in train-ticket 34 of 193. Unexpected edges from
   other services would not lower the score. The independent train-ticket
   check above is a partial answer for that repo.
 - **Ignored targets are a choice.** Leaving out telemetry and registry
@@ -164,7 +180,7 @@ Read these numbers with the following in mind.
 
 ## Reproduce locally
 
-You need Go (see `go.mod` for the version), git, and the five clones. Graphify
+You need Go (see `go.mod` for the version), git, and the clones. Graphify
 and code-review-graph are optional.
 
 ```sh
@@ -180,6 +196,8 @@ fetch https://github.com/open-telemetry/opentelemetry-demo bc82e79f8e7224c4604e9
 fetch https://github.com/FudanSELab/train-ticket 313886e99befb94be6cd45f085c98e0019f59829 train-ticket
 fetch https://github.com/instana/robot-shop 55292e2199f2fb00a165b1f7d3045fe7f8922038 robot-shop
 fetch https://github.com/spring-petclinic/spring-petclinic-microservices 13ada3ceb08d51569ce8a0fbb20f34ca64a6ef8c spring-petclinic-microservices
+fetch https://github.com/DescartesResearch/TeaStore 34b37f7e7be433ce72d5f9455e66922a13116749 TeaStore
+fetch https://github.com/dotnet/eShop f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd eShop
 ```
 
 Then, from the crossdep checkout:
@@ -190,6 +208,8 @@ export CROSSDEP_REAL_OTEL_DEMO=~/clones/opentelemetry-demo
 export CROSSDEP_REAL_TRAIN_TICKET=~/clones/train-ticket
 export CROSSDEP_REAL_ROBOT_SHOP=~/clones/robot-shop
 export CROSSDEP_REAL_PETCLINIC=~/clones/spring-petclinic-microservices
+export CROSSDEP_REAL_TEASTORE=~/clones/TeaStore
+export CROSSDEP_REAL_ESHOP=~/clones/eShop
 export CROSSDEP_REAL_REPORT=/tmp/accuracy.md   # optional: one table row per repo
 
 go test -count=1 -v ./cmd/crossdep -run TestRealAccuracy

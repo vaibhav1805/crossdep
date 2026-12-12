@@ -34,7 +34,7 @@ func graphCmd(st *store.Store, format string, only []string, minConf float64, wi
 		}
 		keep[id] = true
 	}
-	rows, err := st.DB.Query(`SELECT from_id, to_id, edge_kinds, evidence_kinds, confidence FROM edges WHERE confidence >= ? ORDER BY from_id, to_id`, minConf)
+	rows, err := st.DB.Query(`SELECT from_id, to_id, edge_kinds, evidence_kinds, confidence FROM edges e WHERE confidence >= ? AND `+st.EdgeFilter("e")+` ORDER BY from_id, to_id`, minConf)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,50 @@
+# Expected service dependencies for dotnet/eShop.
+# Source: the .NET Aspire AppHost (src/eShop.AppHost/AppHost.cs and
+# Extensions.cs), which declares every service, its backing resources and
+# the services it references, and the architecture figure in the README.
+# Nodes are the project folders; the AppHost deploys them under hyphenated
+# names (basket-api for Basket.API).
+repo: dotnet/eShop
+commit: f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd
+env: CROSSDEP_REAL_ESHOP
+complete:
+  - basket.api
+  - catalog.api
+  - identity.api
+  - ordering.api
+  - orderprocessor
+  - paymentprocessor
+  - webhooks.api
+  - webhookclient
+  - webapp
+  - mobile-bff
+edges:
+  - identity.api -> postgres
+  - basket.api -> redis
+  - basket.api -> eventbus
+  - basket.api -> identity.api      # WithEnvironment("Identity__Url", identityEndpoint)
+  - catalog.api -> eventbus
+  - catalog.api -> postgres         # catalogdb on the postgres server
+  - ordering.api -> eventbus
+  - ordering.api -> postgres
+  - ordering.api -> identity.api
+  - orderprocessor -> eventbus
+  - orderprocessor -> postgres
+  - paymentprocessor -> eventbus
+  - webhooks.api -> eventbus
+  - webhooks.api -> postgres
+  - webhooks.api -> identity.api
+  - mobile-bff -> catalog.api       # ConfigureMobileBffRoutes(catalogApi, orderingApi, identityApi)
+  - mobile-bff -> ordering.api
+  - mobile-bff -> identity.api
+  - webhookclient -> webhooks.api
+  - webhookclient -> identity.api
+  - webapp -> basket.api
+  - webapp -> catalog.api
+  - webapp -> ordering.api
+  - webapp -> eventbus
+  - webapp -> identity.api
+  # identity.api gets each app's URL only as an OAuth callback (…Client keys),
+  # so identity.api calls none of them.
+min_recall: 0.95
+min_precision: 0.9

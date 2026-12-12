@@ -1,0 +1,40 @@
+# Expected service dependencies for DescartesResearch/TeaStore.
+# Source: the architecture figure in the project's README and GitHub wiki,
+# the registry client enum (utilities/tools.descartes.teastore.registryclient/
+# .../Service.java) and its uses in each service, and the env each service
+# gets in examples/docker/docker-compose_default.yaml (REGISTRY_HOST,
+# RABBITMQ_HOST, DB_HOST).
+# Nodes are the service folders; compose and Kubernetes deploy them as
+# teastore-<name> (issue 9).
+repo: DescartesResearch/TeaStore
+commit: 34b37f7e7be433ce72d5f9455e66922a13116749
+env: CROSSDEP_REAL_TEASTORE
+complete:
+  - tools.descartes.teastore.webui
+  - tools.descartes.teastore.auth
+  - tools.descartes.teastore.image
+  - tools.descartes.teastore.recommender
+  - tools.descartes.teastore.persistence
+edges:
+  # Service.AUTH / IMAGE / PERSISTENCE / RECOMMENDER in webui servlets
+  - tools.descartes.teastore.webui -> tools.descartes.teastore.auth
+  - tools.descartes.teastore.webui -> tools.descartes.teastore.image
+  - tools.descartes.teastore.webui -> tools.descartes.teastore.persistence
+  - tools.descartes.teastore.webui -> tools.descartes.teastore.recommender
+  - tools.descartes.teastore.auth -> tools.descartes.teastore.persistence
+  - tools.descartes.teastore.image -> tools.descartes.teastore.persistence
+  - tools.descartes.teastore.recommender -> tools.descartes.teastore.persistence
+  - tools.descartes.teastore.persistence -> teastore-db
+  # every service registers with the registry and sends Kieker traces
+  - tools.descartes.teastore.webui -> tools.descartes.teastore.registry
+  - tools.descartes.teastore.auth -> tools.descartes.teastore.registry
+  - tools.descartes.teastore.image -> tools.descartes.teastore.registry
+  - tools.descartes.teastore.recommender -> tools.descartes.teastore.registry
+  - tools.descartes.teastore.persistence -> tools.descartes.teastore.registry
+  - tools.descartes.teastore.webui -> tools.descartes.teastore.kieker.rabbitmq
+  - tools.descartes.teastore.auth -> tools.descartes.teastore.kieker.rabbitmq
+  - tools.descartes.teastore.image -> tools.descartes.teastore.kieker.rabbitmq
+  - tools.descartes.teastore.recommender -> tools.descartes.teastore.kieker.rabbitmq
+  - tools.descartes.teastore.persistence -> tools.descartes.teastore.kieker.rabbitmq
+min_recall: 0.95
+min_precision: 0.9

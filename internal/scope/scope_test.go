@@ -3,6 +3,7 @@ package scope
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -61,7 +62,7 @@ func TestDiscovery(t *testing.T) {
 
 func TestServiceNaming(t *testing.T) {
 	root := t.TempDir()
-	write(t, filepath.Join(root, "src", "cartservice", "src", "cartservice.csproj"), "<Project/>")
+	write(t, filepath.Join(root, "src", "cartservice", "src", "cartservice.csproj"), `<Project Sdk="Microsoft.NET.Sdk.Web"/>`)
 	write(t, filepath.Join(root, "src", "cartservice", "tests", "cartservice.tests.csproj"), "<Project/>")
 	write(t, filepath.Join(root, "src", "checkout", "Dockerfile"), "FROM scratch")
 	write(t, filepath.Join(root, "src", "checkout", "genproto", "Dockerfile"), "FROM scratch")
@@ -109,7 +110,7 @@ func TestServiceNaming(t *testing.T) {
 
 func TestCsprojAlias(t *testing.T) {
 	root := t.TempDir()
-	write(t, filepath.Join(root, "svc", "basket", "Basket.Api.csproj"), "<Project/>")
+	write(t, filepath.Join(root, "svc", "basket", "Basket.Api.csproj"), `<Project Sdk="Microsoft.NET.Sdk.Web"/>`)
 	sc, err := New([]string{root}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -251,5 +252,43 @@ func TestNestedFolderNamedAfterParentJoinsIt(t *testing.T) {
 	}
 	if o := sc.Owner(filepath.Join(root, "ratings", "html", "src", "Kernel.php")); o == nil || o.Name != "ratings" {
 		t.Fatalf("owner of the nested file: %+v", o)
+	}
+}
+
+// TestNotServices keeps libraries, test projects, tool modules and base images
+// out of the service list (issue 8).
+func TestNotServices(t *testing.T) {
+	root := t.TempDir()
+	web := `<Project Sdk="Microsoft.NET.Sdk.Web"/>`
+	write(t, filepath.Join(root, "src", "Basket.API", "Basket.API.csproj"), web)
+	write(t, filepath.Join(root, "src", "OrderProcessor", "OrderProcessor.csproj"), `<Project Sdk="Microsoft.NET.Sdk.Worker"/>`)
+	write(t, filepath.Join(root, "src", "ClientApp", "ClientApp.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>`)
+	write(t, filepath.Join(root, "src", "EventBus", "EventBus.csproj"), `<Project Sdk="Microsoft.NET.Sdk"/>`)
+	write(t, filepath.Join(root, "src", "Shop.AppHost", "Shop.AppHost.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><PackageReference Include="Aspire.Hosting.AppHost"/></ItemGroup></Project>`)
+	write(t, filepath.Join(root, "src", "Basket.Checks", "Basket.Checks.csproj"), `<Project Sdk="MSTest.Sdk"/>`)
+	write(t, filepath.Join(root, "test", "telemetry", "package.json"), `{"name":"telemetry"}`)
+	write(t, filepath.Join(root, "e2e-tests", "package.json"), `{"name":"e2e"}`)
+	write(t, filepath.Join(root, "internal", "tools", "go.mod"), "module example.com/tools\n")
+	write(t, filepath.Join(root, "internal", "tools", "tools.go"), "//go:build tools\n\npackage tools\n")
+	write(t, filepath.Join(root, "libs", "entities", "pom.xml"), `<project><artifactId>entities</artifactId><packaging>jar</packaging></project>`)
+	write(t, filepath.Join(root, "svc", "auth", "pom.xml"), `<project><artifactId>auth</artifactId><packaging>war</packaging><dependencies><dependency><artifactId>entities</artifactId></dependency></dependencies></project>`)
+	write(t, filepath.Join(root, "svc", "auth", "Dockerfile"), "FROM acme/shop-base:latest\n")
+	write(t, filepath.Join(root, "utilities", "dockerbase", "Dockerfile"), "FROM tomcat:10\n")
+	write(t, filepath.Join(root, "utilities", "database", "Dockerfile"), "FROM mariadb:10\n")
+	write(t, filepath.Join(root, "utilities", "dockerbase", "pom.xml"), `<project><artifactId>dockerbase</artifactId><packaging>pom</packaging></project>`)
+	sc, err := New([]string{root}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, s := range sc.Services {
+		names = append(names, s.Name)
+	}
+	want := []string{"Basket.API", "ClientApp", "OrderProcessor", "auth", "database"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("services %v, want %v; kept out: %v", names, want, sc.NotServices)
+	}
+	if len(sc.NotServices) != 6 {
+		t.Errorf("not-services report: %v", sc.NotServices)
 	}
 }

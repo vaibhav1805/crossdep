@@ -27,6 +27,10 @@ edges:
   - spring-petclinic-visits-service -> spring-petclinic-discovery-server
   - spring-petclinic-genai-service -> spring-petclinic-config-server
   - spring-petclinic-genai-service -> spring-petclinic-discovery-server
+  # VectorStoreController.java: webClient.get().uri("http://vets-service/" + "vets")
+  - spring-petclinic-genai-service -> spring-petclinic-vets-service
+  # AIDataProvider.java: discoveryClient.getInstances("customers-service")
+  - spring-petclinic-genai-service -> spring-petclinic-customers-service
   - spring-petclinic-admin-server -> spring-petclinic-config-server
   - spring-petclinic-admin-server -> spring-petclinic-discovery-server
 min_recall: 0.9

@@ -45,8 +45,15 @@ var hostPort = regexp.MustCompile(`^(?i)([a-z][a-z0-9._-]*):(\d{2,5})(?:/.*)?$`)
 // how to use a service, not that a running service calls it.
 func isTestPath(rel string) bool {
 	l := "/" + strings.ToLower(rel)
+	// Example folders hold demo code, but a Java package can be named
+	// samples (org/springframework/samples/petclinic): only folders above
+	// src/ count.
+	top := l
+	if i := strings.Index(top, "/src/"); i >= 0 {
+		top = top[:i+1]
+	}
 	for _, d := range []string{"/example/", "/examples/", "/sample/", "/samples/"} {
-		if strings.Contains(l, d) {
+		if strings.Contains(top, d) {
 			return true
 		}
 	}
@@ -75,7 +82,7 @@ func (CodeLiterals) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 		if local[s.Root] == nil {
 			local[s.Root] = map[string]string{}
 		}
-		for _, n := range append([]string{s.Name}, s.Aliases...) {
+		for _, n := range sc.Names(s) {
 			k := resolve.Normalize(n)
 			if k == "" {
 				continue

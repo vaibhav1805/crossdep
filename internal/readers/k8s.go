@@ -89,9 +89,17 @@ func (k Kubernetes) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, er
 	for _, w := range workloads {
 		origin := "kubernetes:" + relSource(w.f)
 		fact := model.ServiceFact{Name: w.name, Kind: model.KindService, Origin: origin}
+		// A workload built from a source folder of another name
+		// (teastore-auth from tools.descartes.teastore.auth) is that folder's service.
+		if sc.ServiceByName(w.f.Root, w.name) == nil {
+			if s := folderServiceFor(sc, w.f.Root, w.name, firstImage(w.pod)); s != nil {
+				fact = model.ServiceFact{Name: s.Name, Kind: model.KindService, Origin: origin,
+					Aliases: []model.Alias{{Alias: w.name, Service: s.Name, Origin: origin, Strength: model.StrengthStrong}}}
+			}
+		}
 		for _, l := range []string{"app.kubernetes.io/name", "app", "service"} {
-			if v := w.labels[l]; v != "" && v != w.name {
-				fact.Aliases = append(fact.Aliases, model.Alias{Alias: v, Service: w.name, Origin: origin, Strength: model.StrengthStrong})
+			if v := w.labels[l]; v != "" && v != w.name && v != fact.Name {
+				fact.Aliases = append(fact.Aliases, model.Alias{Alias: v, Service: fact.Name, Origin: origin, Strength: model.StrengthStrong})
 			}
 		}
 		b.Services = append(b.Services, fact)
@@ -189,4 +197,14 @@ func (Kubernetes) readWorkloadEnv(w workload, cms map[string]k8sObj, b *model.Ba
 			}
 		}
 	}
+}
+
+// firstImage returns the image of a pod spec's first container.
+func firstImage(pod *yaml.Node) string {
+	for _, c := range seq(mapGet(pod, "containers")) {
+		if img := str(mapGet(c, "image")); img != "" {
+			return img
+		}
+	}
+	return ""
 }

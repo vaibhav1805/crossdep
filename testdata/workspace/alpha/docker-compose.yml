@@ -4,6 +4,7 @@ services:
     depends_on: [user]
     environment:
       BILLING_URL: http://billing:8080
+      USER_ADDR: user:8081
   user:
     build: ./user
     depends_on: [redis]
@@ -12,3 +13,5 @@ services:
   load:
     build: ./load-gen
     depends_on: [web]
+    environment:
+      TARGET_HOST: web

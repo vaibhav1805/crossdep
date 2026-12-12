@@ -68,6 +68,48 @@ type Scope struct {
 	Files    []File
 	Config   Config
 	Skipped  []string // secret files skipped, for the scan report
+	// NotServices lists folders with a build marker that were kept out of the
+	// service list (libraries, test projects, tool modules, base images),
+	// as "root/rel: reason", for the scan report.
+	NotServices []string
+	// Deployed holds the names other readers learned a service is deployed
+	// under (compose or Kubernetes names tied to its folder) during a scan,
+	// so readers that run later can match them too.
+	Deployed map[*Service][]string
+}
+
+// Learn records that the service named svc (in repo, when given) is deployed
+// under alias. Unknown or ambiguous services are ignored.
+func (sc *Scope) Learn(repo, svc, alias string) {
+	var hit *Service
+	for _, s := range sc.Services {
+		if !strings.EqualFold(s.Name, svc) || (repo != "" && s.Root.Name != repo) {
+			continue
+		}
+		if hit != nil {
+			return
+		}
+		hit = s
+	}
+	if hit == nil || strings.EqualFold(alias, hit.Name) {
+		return
+	}
+	if sc.Deployed == nil {
+		sc.Deployed = map[*Service][]string{}
+	}
+	for _, a := range sc.Deployed[hit] {
+		if strings.EqualFold(a, alias) {
+			return
+		}
+	}
+	sc.Deployed[hit] = append(sc.Deployed[hit], alias)
+}
+
+// Names gives a service's folder name, manifest aliases and learned
+// deployed names.
+func (sc *Scope) Names(s *Service) []string {
+	out := append([]string{s.Name}, s.Aliases...)
+	return append(out, sc.Deployed[s]...)
 }
 
 var skipDirs = map[string]bool{
@@ -215,8 +257,14 @@ func (s *Scope) walk(root *Root) error {
 		declared[dir] = true
 		s.Services = append(s.Services, &Service{Name: cs.Name, Path: dir, Root: root, Aliases: cs.Aliases, Declared: true})
 	}
+	kinds := newModuleIndex(root.Path, candidates)
 	for dir, ms := range candidates {
-		if declared[dir] || testDirs[strings.ToLower(filepath.Base(dir))] {
+		if declared[dir] || underTestDir(root.Path, dir) {
+			continue
+		}
+		if why := kinds.notAService(dir, ms); why != "" {
+			rel, _ := filepath.Rel(root.Path, dir)
+			s.NotServices = append(s.NotServices, root.Name+"/"+filepath.ToSlash(rel)+": "+why)
 			continue
 		}
 		svc := &Service{Path: dir, Root: root, Markers: ms}
@@ -348,6 +396,16 @@ func (s *Scope) RootOf(abs string) *Root {
 	for _, r := range s.Roots {
 		if abs == r.Path || strings.HasPrefix(abs, r.Path+string(filepath.Separator)) {
 			return r
+		}
+	}
+	return nil
+}
+
+// ServiceByName returns root's service called name (case-insensitive), or nil.
+func (s *Scope) ServiceByName(root *Root, name string) *Service {
+	for _, svc := range s.Services {
+		if svc.Root == root && strings.EqualFold(svc.Name, name) {
+			return svc
 		}
 	}
 	return nil

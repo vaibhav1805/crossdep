@@ -536,7 +536,7 @@ func TestReadersStopOnCancelledContext(t *testing.T) {
 	sc := setup(t, map[string]string{"a/go.mod": "module a\n", "a/openapi.yaml": "openapi: 3.0.0\n"})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	for _, r := range []Reader{Contracts{}, Kubernetes{}, Helm{}, Compose{}, Config{}} {
+	for _, r := range []Reader{Contracts{}, Kubernetes{}, Helm{}, Compose{}, Aspire{}, Config{}, SpringCloud{}, Monitoring{}, RegistryEnums{}} {
 		if _, err := r.Read(ctx, sc); err == nil {
 			t.Errorf("%s ignored a cancelled context", r.Name())
 		}

@@ -126,3 +126,30 @@ func TestCompactAndFuzzyKeys(t *testing.T) {
 		t.Fatal("local host rules")
 	}
 }
+
+// TestAnalyzeValueNotHosts covers values that look like addresses but name no
+// service (issue 12).
+func TestAnalyzeValueNotHosts(t *testing.T) {
+	for _, c := range [][2]string{
+		{"RABBITMQ_HOST", "unset"},
+		{"DB_HOST", "none"},
+		{"MauiCallback", "maui://authcallback"},
+		{"CallBackUrl", "http://webapp:5100"},
+		{"RedirectUri", "https://shop.acme.io/signin-oidc"},
+		{"AppLink", "myapp://login"},
+	} {
+		if got := AnalyzeValue(c[0], c[1]); len(got) != 0 {
+			t.Errorf("%s=%s: want nothing, got %+v", c[0], c[1], got)
+		}
+	}
+	for _, c := range [][2]string{
+		{"RABBITMQ_HOST", "rabbitmq"},
+		{"ZK", "zookeeper://zk"},
+		{"Custom", "thing://orders:9000"},
+		{"uri", "lb://customers-service"},
+	} {
+		if got := AnalyzeValue(c[0], c[1]); len(got) != 1 {
+			t.Errorf("%s=%s: want one target, got %+v", c[0], c[1], got)
+		}
+	}
+}

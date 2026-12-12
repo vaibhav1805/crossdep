@@ -142,6 +142,15 @@ var testCompose = regexp.MustCompile(`(?i)(^|[._-])(test|tests|e2e|ci|integratio
 
 func (Compose) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 	b := &model.Batch{}
+	// First pass: every compose service of each repo and its kind, so an
+	// env key or depends_on in one compose file can name a service another
+	// file defines (compose.yaml and compose.observability.yaml).
+	project := map[*scope.Root]map[string]string{}
+	type doc struct {
+		f scope.File
+		n *yaml.Node
+	}
+	var docs []doc
 	for _, f := range sc.Files {
 		if ctx.Err() != nil {
 			return b, ctx.Err()
@@ -153,14 +162,36 @@ func (Compose) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) 
 		if err != nil {
 			continue
 		}
-		for _, doc := range decodeAll(data) {
-			readCompose(sc, f, doc, b)
+		for _, d := range decodeAll(data) {
+			docs = append(docs, doc{f, d})
+			if project[f.Root] == nil {
+				project[f.Root] = map[string]string{}
+			}
+			for _, kv := range mapPairs(mapGet(d, "services")) {
+				kind := imageKind(str(mapGet(kv[1], "image")))
+				if kind == "" {
+					kind = imageKind(kv[0].Value) // a built image named mysql is still MySQL
+				}
+				if kind == "" && mapGet(kv[1], "build") == nil {
+					kind = nameKind(kv[0].Value)
+				}
+				if kind == "" {
+					kind = model.KindService
+				}
+				project[f.Root][kv[0].Value] = kind
+			}
 		}
+	}
+	for _, d := range docs {
+		if ctx.Err() != nil {
+			return b, ctx.Err()
+		}
+		readCompose(sc, d.f, d.n, b, project[d.f.Root])
 	}
 	return b, nil
 }
 
-func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch) {
+func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch, project map[string]string) {
 	origin := "compose:" + relSource(f)
 	ev := func(from, to, toKind, edge string, line int, conf float64, detail string) {
 		b.Evidence = append(b.Evidence, model.Evidence{From: from, To: to, ToKind: toKind, EdgeKind: edge, Kind: model.Declared,
@@ -203,11 +234,52 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch) 
 		b.Services = append(b.Services, fact)
 		from := fact.Name
 		deps := mapGet(svc, "depends_on")
+		var depNodes []*yaml.Node
 		for _, d := range seq(deps) {
-			ev(from, d.Value, model.KindService, model.EdgeDepends, d.Line, confCompose, "compose depends_on")
+			depNodes = append(depNodes, d)
 		}
 		for _, d := range mapPairs(deps) {
-			ev(from, d[0].Value, model.KindService, model.EdgeDepends, d[0].Line, confCompose, "compose depends_on")
+			depNodes = append(depNodes, d[0])
+		}
+		var depNames []string
+		for _, d := range depNodes {
+			depNames = append(depNames, d.Value)
+		}
+		keys := envKeys(mapGet(svc, "environment"))
+		for _, d := range depNodes {
+			// depends_on orders startup; it is a call only when the
+			// service is also handed the target's address (CART_ADDR for
+			// cart) or the target is a database, cache or broker, which a
+			// service waits for only to use it. Values that name the
+			// target give their own evidence.
+			if k := keyNaming(keys, d.Value, depNames); k != "" {
+				ev(from, d.Value, model.KindService, model.EdgeDepends, d.Line, confCompose, "compose depends_on, and env "+k+" names it")
+				continue
+			}
+			if k := project[d.Value]; k != "" && k != model.KindService {
+				ev(from, d.Value, k, model.EdgeDepends, d.Line, confCompose, "compose depends_on a "+k)
+				continue
+			}
+			ev(from, d.Value, model.KindService, model.EdgeStartOrder, d.Line, confStartOrder, "compose depends_on (start order only)")
+		}
+		// An address key passed through from outside the repo (GRAFANA_HOST
+		// with its value in .env, which is never read) still names the
+		// service it points at when its prefix is a compose service name.
+		envNode := mapGet(svc, "environment")
+		passThrough := func(k, v string, line int) {
+			if v != "" && !interpOnly.MatchString(strings.TrimSpace(v)) {
+				return // a literal value is analysed below
+			}
+			if t := keyTarget(k, project, name); t != "" {
+				ev(from, t, project[t], model.EdgeNetwork, line, confEnvName, "env "+k+" names "+t+" (value set outside the repo)")
+			}
+		}
+		for _, e := range seq(envNode) {
+			k, v, _ := strings.Cut(e.Value, "=")
+			passThrough(k, v, e.Line)
+		}
+		for _, kv := range mapPairs(envNode) {
+			passThrough(kv[0].Value, kv[1].Value, kv[1].Line)
 		}
 		for _, l := range seq(mapGet(svc, "links")) {
 			ev(from, strings.Split(l.Value, ":")[0], model.KindService, model.EdgeDepends, l.Line, confCompose, "compose link")
@@ -226,6 +298,89 @@ func readCompose(sc *scope.Scope, f scope.File, doc *yaml.Node, b *model.Batch) 
 			}
 		}
 	}
+}
+
+// confStartOrder is the confidence of a depends_on link nothing else backs.
+const confStartOrder = 0.4
+
+// confEnvName is the confidence of an address key whose value is set
+// outside the repo but whose name is a compose service (GRAFANA_HOST).
+const confEnvName = 0.55
+
+var interpOnly = regexp.MustCompile(`^\$\{[^}]*\}$|^\$[A-Za-z_][A-Za-z0-9_]*$`)
+
+// keyTarget returns the compose service an address key names by its prefix
+// (GRAFANA_HOST -> grafana, IMAGE_PROVIDER_PORT -> image-provider), or "".
+// The service's own name and generic prefixes do not count.
+func keyTarget(key string, project map[string]string, self string) string {
+	m := addrKeySuffix.FindStringIndex(key)
+	if m == nil {
+		return ""
+	}
+	p := resolve.Normalize(key[:m[0]])
+	if p == "" || p == resolve.Normalize(self) {
+		return ""
+	}
+	hit := ""
+	for n := range project {
+		if resolve.Normalize(n) == p {
+			if hit != "" {
+				return ""
+			}
+			hit = n
+		}
+	}
+	return hit
+}
+
+var addrKeySuffix = regexp.MustCompile(`(?i)[_.-]+(addr|address|host|hostname|url|uri|endpoint|service|svc|server|servers|port|dsn|conn|connection|connection_string)$`)
+
+// envKeys lists the variable names of a compose environment block.
+func envKeys(env *yaml.Node) []string {
+	var keys []string
+	for _, e := range seq(env) {
+		k, _, _ := strings.Cut(e.Value, "=")
+		keys = append(keys, k)
+	}
+	for _, kv := range mapPairs(env) {
+		keys = append(keys, kv[0].Value)
+	}
+	return keys
+}
+
+// keyNaming returns the env key that names target as an address
+// (SHIPPING_ADDR for shipping, VALKEY_ADDR for valkey-cart when no other
+// depends_on target is valkey), or "".
+func keyNaming(keys []string, target string, all []string) string {
+	t := resolve.Normalize(target)
+	words := strings.FieldsFunc(strings.ToLower(target), func(r rune) bool { return r == '-' || r == '_' || r == '.' })
+	exact := map[string]bool{}
+	for _, a := range all {
+		exact[resolve.Normalize(a)] = true
+	}
+	var partial string
+	for _, k := range keys {
+		m := addrKeySuffix.FindStringIndex(k)
+		if m == nil {
+			continue
+		}
+		p := resolve.Normalize(k[:m[0]])
+		if p == "" {
+			continue
+		}
+		if p == t {
+			return k
+		}
+		if exact[p] {
+			continue // the key names another target
+		}
+		for _, w := range words {
+			if resolve.Normalize(w) == p && partial == "" {
+				partial = k
+			}
+		}
+	}
+	return partial
 }
 
 // folderServiceFor ties a compose service with no build context to a source
@@ -267,7 +422,68 @@ func folderServiceFor(sc *scope.Scope, root *scope.Root, name, image string) *sc
 			hit = s
 		}
 	}
-	return hit
+	if hit != nil {
+		return hit
+	}
+	// Dotted package folders (tools.descartes.teastore.auth) deployed under a
+	// short name (teastore-auth, image descartesresearch/teastore-auth):
+	// every word of the deployed name is a word of the folder name, and both
+	// end in the same word. Only one folder may match.
+	for _, cand := range []string{imageBase(image), name} {
+		if cand == "" {
+			continue
+		}
+		hit = nil
+		for _, s := range sc.Services {
+			if s.Root != root || !wordsMatch(cand, s.Name) {
+				continue
+			}
+			if hit != nil {
+				hit = nil
+				break
+			}
+			hit = s
+		}
+		if hit != nil {
+			return hit
+		}
+	}
+	return nil
+}
+
+func imageBase(image string) string {
+	base := image
+	if i := strings.LastIndexByte(base, '/'); i >= 0 {
+		base = base[i+1:]
+	}
+	if i := strings.IndexAny(base, ":@"); i >= 0 {
+		base = base[:i]
+	}
+	if strings.ContainsAny(base, "${}") {
+		return ""
+	}
+	return base
+}
+
+func words(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return r == '-' || r == '_' || r == '.' || r == '/' })
+}
+
+// wordsMatch reports a deployed name whose words all appear in the folder
+// name, in order, ending on the folder's last word: teastore-auth and
+// tools.descartes.teastore.auth. A single word never matches this way.
+func wordsMatch(deployed, folder string) bool {
+	d, f := words(deployed), words(folder)
+	if len(d) < 2 || len(f) <= len(d) || d[len(d)-1] != f[len(f)-1] {
+		return false
+	}
+	j := 0
+	for _, w := range f {
+		if j < len(d) && w == d[j] {
+			j++
+		}
+	}
+	return j == len(d)
 }
 
 // imageKind recognises common infrastructure images so a compose "db" is a database.
@@ -325,6 +541,9 @@ func (Config) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 		if !isEnv && !appConfig.MatchString(base) {
 			continue
 		}
+		if isTestConfig(f.Rel) { // test resources point at test doubles, not the deployed system
+			continue
+		}
 		owner := ownerName(sc, f)
 		if owner == "" {
 			continue
@@ -363,6 +582,18 @@ func (Config) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, error) {
 		}
 	}
 	return b, nil
+}
+
+// isTestConfig reports config under a test folder (src/test/resources,
+// tests/, testdata/).
+func isTestConfig(rel string) bool {
+	l := "/" + strings.ToLower(rel)
+	for _, d := range []string{"/test/", "/tests/", "/testdata/", "/e2e/", "/__tests__/", "/it/resources/"} {
+		if strings.Contains(l, d) {
+			return true
+		}
+	}
+	return false
 }
 
 var dockerEnv = regexp.MustCompile(`(?i)^\s*ENV\s+(.*)$`)

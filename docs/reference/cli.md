@@ -60,6 +60,7 @@ crossdep COMMAND [flags] [ARGS...]
 | `--depth N` | int | 1 | `deps`, `dependents` |
 | `--kind K` | string | all | `services` |
 | `--flag F` | string | all | `conflicts` |
+| `--start-order` | bool | false | `deps`, `dependents`, `graph`, `services`, `conflicts`: also show compose `depends_on` links that only order startup |
 | `--code` | bool | false | `edge`, `graph` |
 | `--format F` | `mermaid` or `dot` | `mermaid` | `graph` |
 | `--service NAME` | string, repeatable | all | `graph` (keep edges touching NAME), `docs` (describe only NAME) |
@@ -99,7 +100,8 @@ edges and writes a **new** database.
   If it exists and is anything else, the scan stops with
   `exists and is not a crossdep database; choose another --db`.
 - Readers that always run: `contracts`, `kubernetes`, `helm`, `compose`,
-  `config`, `code-literals`, `grpc-stubs`, plus `graphify` and
+  `aspire`, `config`, `spring-cloud`, `monitoring`, `code-literals`,
+  `registry-enums`, `grpc-stubs`, plus `graphify` and
   `code-review-graph`, which pick up `graphify-out/graph.json` and
   `.code-review-graph/graph.db` inside a root on their own and any file
   passed with `--graphify` / `--crg`.
@@ -113,8 +115,10 @@ edges and writes a **new** database.
 - Secret-looking files are skipped unopened and counted.
 
 Output: one summary line, optional code-graph and docs lines, the number of
-skipped secret files, `note:` lines (what each code graph held) and
-`warning:` lines, then the database path.
+skipped secret files, the folders with build files that are not services
+(libraries, test projects, tool modules, base images, an Aspire AppHost; see
+[concepts](../concepts.md#services-and-nodes)), `note:` lines (what each code
+graph held) and `warning:` lines, then the database path.
 
 Example, on the bundled fixture:
 
@@ -137,6 +141,7 @@ JSON shape (`--json`, same fixture without the extra inputs):
 {
   "db": "/tmp/docrun/shop.db",
   "docs": null,
+  "not_services": null,
   "secret_files_skipped": 1,
   "summary": {
     "services": 6,
@@ -153,7 +158,8 @@ JSON shape (`--json`, same fixture without the extra inputs):
 }
 ```
 
-`summary` may also carry `warnings`. `docs` is `null` without `--docs`;
+`not_services` lists the folders that were left out, each as
+`"path: reason"` (`null` when there are none). `summary` may also carry `warnings`. `docs` is `null` without `--docs`;
 with it, it has the shape shown under [ingest](#ingest).
 
 ## docs
@@ -485,7 +491,9 @@ crossdep conflicts [--flag F] [--db PATH] [--json]
 Edges that carry at least one flag, most important first: `undeclared`,
 `possibly-dead`, `retiring-mentioned`, `no-known-producer`,
 `no-known-consumer`, `ambiguous-alias`, `unresolved-target`, `model-only`,
-`mentioned-only`, `fuzzy-match`. `--flag` keeps edges with that flag. See
+`mentioned-only`, `fuzzy-match`. Edges whose only flag is `start-order` are
+left out unless you pass `--start-order` or `--flag start-order`. `--flag`
+keeps edges with that flag. See
 [concepts](../concepts.md) for what each flag means.
 
 ```

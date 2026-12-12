@@ -17,7 +17,7 @@ digraph crossdep {
   "web" [label="web"];
   "cart" -> "catalogue" [label="network", style=dashed, penwidth=1.2];
   "cart" -> "redis" [label="depends", style=solid, penwidth=1.2];
-  "catalogue" -> "mongo" [label="depends", style=solid, penwidth=1.2];
+  "catalogue" -> "mongo" [label="depends,network", style=solid, penwidth=1.2];
   "dispatch" -> "rabbitmq" [label="depends", style=solid, penwidth=1.2];
   "load-gen" -> "web" [label="http", style=solid, penwidth=1.2];
   "payment" -> "cart" [label="network", style=dashed, penwidth=1.2];
@@ -27,12 +27,12 @@ digraph crossdep {
   "ratings" -> "mysql" [label="depends", style=solid, penwidth=1.2];
   "shipping" -> "cart" [label="network", style=solid, penwidth=1.2];
   "shipping" -> "mysql" [label="database", style=solid, penwidth=1.2];
-  "user" -> "mongo" [label="depends", style=solid, penwidth=1.2];
+  "user" -> "mongo" [label="depends,network", style=solid, penwidth=1.2];
   "user" -> "redis" [label="depends", style=solid, penwidth=1.2];
   "web" -> "cart" [label="network", style=solid, penwidth=1.2];
-  "web" -> "catalogue" [label="depends,network", style=solid, penwidth=1.2];
-  "web" -> "payment" [label="depends,network", style=solid, penwidth=1.2];
+  "web" -> "catalogue" [label="network,start-order", style=solid, penwidth=1.2];
+  "web" -> "payment" [label="network,start-order", style=solid, penwidth=1.2];
   "web" -> "ratings" [label="network", style=solid, penwidth=1.2];
-  "web" -> "shipping" [label="depends,network", style=solid, penwidth=1.2];
-  "web" -> "user" [label="depends,network", style=solid, penwidth=1.2];
+  "web" -> "shipping" [label="network,start-order", style=solid, penwidth=1.2];
+  "web" -> "user" [label="network,start-order", style=solid, penwidth=1.2];
 }

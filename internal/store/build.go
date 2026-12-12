@@ -358,7 +358,7 @@ func worst(a, b string) string {
 
 // genericEdge kinds say only "there is a link"; they are hidden when a source
 // names the protocol (the evidence rows keep them).
-var genericEdge = map[string]bool{model.EdgeNetwork: true, model.EdgeDepends: true, model.EdgeMention: true}
+var genericEdge = map[string]bool{model.EdgeNetwork: true, model.EdgeDepends: true, model.EdgeMention: true, model.EdgeStartOrder: true}
 
 // Edge is a scored dependency between two nodes.
 type Edge struct {
@@ -455,6 +455,9 @@ func (b *Builder) scoreEdges() []Edge {
 		}
 		if !obs && (dec || inf) && a.networked && b.observed[k[0]] && toKind == model.KindService {
 			e.Flags = append(e.Flags, "possibly-dead")
+		}
+		if len(a.edgeKinds) == 1 && a.edgeKinds[model.EdgeStartOrder] {
+			e.Flags = append(e.Flags, "start-order")
 		}
 		if men && !obs && !dec && !inf {
 			e.Flags = append(e.Flags, "mentioned-only")

@@ -1,7 +1,9 @@
 # Expected service dependencies for open-telemetry/opentelemetry-demo.
 # Source: the service diagram on the project's architecture page
-# (opentelemetry.io/docs/demo/architecture) and depends_on in
-# docker-compose.yml. Telemetry, feature-flag and agent-management targets
+# (opentelemetry.io/docs/demo/architecture), each service's address env
+# (compose.yaml, compose.agent.yaml) and its code. depends_on alone is start
+# order, not a call (issue 6), so links only depends_on showed were checked
+# against the code. Telemetry, feature-flag and agent-management targets
 # are left out: every service talks to them, and the diagram does not draw it.
 repo: open-telemetry/opentelemetry-demo
 commit: bc82e79f8e7224c4604e9f6bf1df2d81cd471d73
@@ -14,14 +16,19 @@ edges:
   - frontend -> checkout
   - frontend -> currency
   - frontend -> product-catalog
-  - frontend -> quote
+  # frontend -> quote is not a call: the frontend asks shipping (/get-quote),
+  # and shipping calls quote.
   - frontend -> recommendation
   - frontend -> shipping
-  - frontend -> image-provider
+  # frontend -> image-provider is not a call: pages load /images/... through
+  # frontend-proxy, which routes to image-provider (IMAGE_PROVIDER_HOST).
   - frontend-proxy -> frontend
   - frontend-proxy -> flagd-ui
   - frontend-proxy -> grafana
   - frontend-proxy -> jaeger
+  - frontend-proxy -> image-provider
+  # Known miss: envoy routes /loadgen to LOCUST_WEB_HOST, whose value is set
+  # only in .env, which crossdep never reads.
   - frontend-proxy -> load-generator
   - checkout -> cart
   - checkout -> currency
@@ -36,11 +43,16 @@ edges:
   - accounting -> kafka
   - fraud-detection -> kafka
   - product-catalog -> astronomy-db
-  - load-generator -> frontend
+  # load-generator does not call frontend directly: Locust targets LOCUST_HOST,
+  # set only in .env to the frontend proxy. That real link
+  # (load-generator -> frontend-proxy) is out of reach without .env.
   - load-generator -> agent
-  - agent -> product-catalog
+  # agent -> product-catalog is depends_on only; the agent reaches products
+  # through mcp.
   - agent -> mcp
   - chatbot -> agent
+  # Known miss: mcp calls the frontend at APPLICATION_ENDPOINT (src/mcp README),
+  # whose value is set only in .env.
   - mcp -> frontend
 min_recall: 0.9
 min_precision: 0.9

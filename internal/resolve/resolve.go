@@ -83,6 +83,11 @@ var schemeKinds = map[string][2]string{
 	"kafka": {model.EdgeBroker, model.KindBroker}, "nats": {model.EdgeBroker, model.KindBroker}, "tls": {model.EdgeNetwork, model.KindService},
 }
 
+// netSchemes are other network schemes that name a host even without a port.
+var netSchemes = map[string]bool{"tcp": true, "udp": true, "thrift": true, "zk": true, "zookeeper": true, "consul": true, "etcd": true,
+	"ldap": true, "ldaps": true, "smtp": true, "smtps": true, "ftp": true, "sftp": true, "mqtt": true, "mqtts": true, "stomp": true,
+	"nats": true, "ssh": true, "s3": true, "lb": true, "lb-ws": true, "consul+http": true}
+
 var portKinds = map[int][2]string{
 	5432: {model.EdgeDatabase, model.KindDatabase}, 3306: {model.EdgeDatabase, model.KindDatabase},
 	27017: {model.EdgeDatabase, model.KindDatabase}, 1433: {model.EdgeDatabase, model.KindDatabase}, 9042: {model.EdgeDatabase, model.KindDatabase},
@@ -99,6 +104,12 @@ var (
 	topicLike  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._\-/:]*$`)
 	interpOnly = regexp.MustCompile(`^\$\{[^}]*\}$|^\{\{.*\}\}$|^\$[A-Z_]+$`)
 )
+
+// placeholders are values that stand in for "not set" (ENV RABBITMQ_HOST unset).
+var placeholders = map[string]bool{"unset": true, "none": true, "null": true, "nil": true, "undefined": true, "changeme": true,
+	"change-me": true, "change_me": true, "todo": true, "tbd": true, "placeholder": true, "n/a": true, "na": true, "-": true}
+
+var callbackKey = regexp.MustCompile(`(?i)(call[-_.]?back|redirect|return[-_.]?ur[il]|post[-_.]?logout)`)
 
 // IsLocalHost reports hosts that never point at another service.
 func IsLocalHost(h string) bool {
@@ -118,7 +129,16 @@ func AnalyzeValue(key, value string) []Target {
 		return nil
 	}
 	value = expandDefaults(strings.Trim(strings.TrimSpace(value), `"'`))
-	if value == "" || interpOnly.MatchString(value) || len(value) > 2048 {
+	// spring.config.import: optional:configserver:http://config-server:8888
+	for _, p := range []string{"optional:", "configserver:"} {
+		value = strings.TrimPrefix(value, p)
+	}
+	if value == "" || interpOnly.MatchString(value) || len(value) > 2048 || placeholders[strings.ToLower(value)] {
+		return nil
+	}
+	// OAuth redirect and callback URIs name where a browser or app comes
+	// back to, not a service this one calls.
+	if callbackKey.MatchString(key) {
 		return nil
 	}
 	lastKey := key
@@ -248,6 +268,11 @@ func analyzeAddress(key, v string) (Target, bool) {
 		}
 		kinds, ok := schemeKinds[strings.ToLower(u.Scheme)]
 		if !ok {
+			// An unknown scheme with no port is usually an app link
+			// (maui://authcallback, myapp://login), not a network address.
+			if u.Port() == "" && !netSchemes[strings.ToLower(u.Scheme)] {
+				return Target{}, false
+			}
 			kinds = [2]string{model.EdgeNetwork, model.KindService}
 		}
 		if kinds[0] == model.EdgeHTTP && strings.Contains(strings.ToLower(key), "grpc") {

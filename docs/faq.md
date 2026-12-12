@@ -326,13 +326,23 @@ the checkout. The `docs` step needs model credentials, so run it in CI only
 if you want to send files to your provider from there.
 
 The project's own `.github/workflows/real-data.yml` is a working example: it
-scans five pinned repos, checks the results and writes a table to the job
+scans seven pinned repos, checks the results and writes a table to the job
 summary.
 
 ## How accurate is it?
 
-On five public demo systems at pinned commits, every expected edge was found
-and no unexpected edge was found from the services whose dependencies were
-fully listed. Those are well-documented demos; real estates will score
+On seven public demo systems at pinned commits, six score 1.00 recall and
+precision. The OpenTelemetry demo scores 0.93 recall: two addresses are set
+only in its `.env` file, which crossdep never reads. No unexpected edge was
+found from the services whose dependencies were fully listed. Those are well-documented demos; real estates will score
 lower. See [accuracy](accuracy.md) for the method, the numbers and the
 limits.
+
+## Why doesn't a compose `depends_on` show up as a dependency?
+
+`depends_on` tells compose what to start first. Many projects list services
+there that they never call, so crossdep counts it as a call only when
+something else backs it: the target is a database, cache or broker, or an
+environment key of the service names the target. The rest are kept as
+`start-order` edges and hidden from queries. Run a query with
+`--start-order`, or `crossdep conflicts --flag start-order`, to see them.

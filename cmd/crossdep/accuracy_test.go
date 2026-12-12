@@ -63,7 +63,7 @@ func loadTruth(t *testing.T, path string) truthFile {
 // score compares found edges with the truth list. Recall counts every
 // expected edge. Precision counts found edges that start at a service whose
 // outgoing edges are all listed, minus ignored targets.
-func score(tf truthFile, found []pair) (recall, precision float64, missed, extra []string) {
+func score(tf truthFile, found []pair) (recall, precision float64, missed, extra []string, judged int) {
 	want := map[pair]bool{}
 	for _, e := range tf.Edges {
 		p, _ := parsePair(e)
@@ -89,7 +89,7 @@ func score(tf truthFile, found []pair) (recall, precision float64, missed, extra
 	for _, i := range tf.IgnoreTargets {
 		ignore[i] = true
 	}
-	judged, right := 0, 0
+	right := 0
 	for p := range have {
 		if !complete[p.from] || ignore[p.to] {
 			continue
@@ -118,7 +118,8 @@ func foundEdges(t *testing.T, db string) []pair {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	rows, err := st.DB.Query(`SELECT from_id, to_id FROM edges`)
+	// Start-order links (compose depends_on alone) are left out, as queries do.
+	rows, err := st.DB.Query(`SELECT from_id, to_id FROM edges e WHERE ` + st.EdgeFilter("e"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,8 +147,8 @@ func TestRealAccuracy(t *testing.T) {
 			root := realRepo(t, tf.Env)
 			r := scanReal(t, root)
 			found := foundEdges(t, r.db)
-			recall, precision, missed, extra := score(tf, found)
-			t.Logf("%s: %d edges found, recall %.2f (%d expected), precision %.2f", name, len(found), recall, len(tf.Edges), precision)
+			recall, precision, missed, extra, judged := score(tf, found)
+			t.Logf("%s: %d edges found, recall %.2f (%d expected), precision %.2f (%d judged)", name, len(found), recall, len(tf.Edges), precision, judged)
 			if len(missed) > 0 {
 				t.Logf("missed: %s", strings.Join(missed, ", "))
 			}
@@ -180,7 +181,7 @@ func TestScore(t *testing.T) {
 		Edges:         []string{"a -> b", "a -> c", "x -> y"},
 	}
 	found := []pair{{"a", "b"}, {"a", "z"}, {"a", "log"}, {"q", "r"}, {"x", "y"}}
-	recall, precision, missed, extra := score(tf, found)
+	recall, precision, missed, extra, _ := score(tf, found)
 	if recall < 0.66 || recall > 0.67 {
 		t.Errorf("recall %v, want 2/3", recall)
 	}
