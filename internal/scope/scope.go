@@ -555,6 +555,15 @@ func (s *Scope) ReadEnvFile(f File) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Only a plain file inside the scanned repo: an env_file path can climb
+	// out of the repo (../../.env), and a committed symlink can point at a
+	// file elsewhere on the machine.
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, errors.New("secret file refused: outside the repo")
+	}
+	if st, err := os.Lstat(f.Abs); err != nil || !st.Mode().IsRegular() {
+		return nil, errors.New("secret file refused: not a regular file")
+	}
 	if exec.Command("git", "-C", f.Root.Path, "ls-files", "--error-unmatch", "--", rel).Run() != nil {
 		return nil, errors.New("secret file refused: not tracked by git")
 	}
@@ -565,7 +574,7 @@ func (s *Scope) ReadEnvFile(f File) ([]byte, error) {
 	var out []string
 	for _, line := range strings.Split(string(data), "\n") {
 		k, _, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "export ")), "=")
-		if envSecretKey.MatchString(k) {
+		if envSecretKey.MatchString(k) || envPassKey.MatchString(k) {
 			out = append(out, "") // keep line numbers
 			continue
 		}
@@ -577,6 +586,8 @@ func (s *Scope) ReadEnvFile(f File) ([]byte, error) {
 var (
 	envSecretKey = regexp.MustCompile(`(?i)(password|passwd|secret|token|private|credential|api_?key|access_?key|_key$|_salt$|pepper)`)
 	urlCreds     = regexp.MustCompile(`://[^/@\s]*@`)
+	// envPassKey covers the short forms (DB_PASS, REDIS_PWD, JWT_...).
+	envPassKey = regexp.MustCompile(`(?i)(pass|pwd|jwt|signing)`)
 )
 
 // hasServiceSiblings reports that the folders beside dir are projects of

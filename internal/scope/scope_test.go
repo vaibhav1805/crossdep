@@ -2,6 +2,7 @@ package scope
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -290,5 +291,56 @@ func TestNotServices(t *testing.T) {
 	}
 	if len(sc.NotServices) != 6 {
 		t.Errorf("not-services report: %v", sc.NotServices)
+	}
+}
+
+// A committed env file is read only as a plain file inside the repo, and
+// short secret keys are dropped with the long ones.
+func TestReadEnvFileStaysInRepo(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	outside := filepath.Join(base, "outside.env")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.MkdirAll(repo, 0o755))
+	must(os.WriteFile(outside, []byte("CACHE_URL=redis://cache:6379\n"), 0o644))
+	must(os.WriteFile(filepath.Join(repo, "app.env"), []byte("CACHE_URL=redis://cache:6379\nDB_PASS=hunter2\nREDIS_PWD=hunter3\n"), 0o644))
+	must(os.Symlink(outside, filepath.Join(repo, "link.env")))
+	for _, args := range [][]string{{"init", "-q"}, {"add", "app.env", "link.env"},
+		{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	ReadCommittedEnv = true
+	defer func() { ReadCommittedEnv = false }()
+	root := &Root{Path: repo}
+	s := &Scope{}
+
+	data, err := s.ReadEnvFile(File{Abs: filepath.Join(repo, "app.env"), Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "hunter") || !strings.Contains(string(data), "cache:6379") {
+		t.Errorf("committed env read wrong: %q", data)
+	}
+	if _, err := s.ReadEnvFile(File{Abs: filepath.Join(repo, "link.env"), Root: root}); err == nil {
+		t.Error("a committed symlink to a file outside the repo was read")
+	}
+	if _, err := s.ReadEnvFile(File{Abs: outside, Root: root}); err == nil {
+		t.Error("an env file outside the repo was read")
+	}
+	ReadCommittedEnv = false
+	if _, err := s.ReadEnvFile(File{Abs: filepath.Join(repo, "app.env"), Root: root}); err == nil {
+		t.Error("the env file was read with the flag off")
 	}
 }
