@@ -1,178 +1,265 @@
+<div align="center">
+
 # crossdep
 
-Cross-service dependency discovery. crossdep answers "which services depend on
-which, and how sure are we?" across many repos, and keeps the evidence for every
-answer so a person or an agent can check it.
+**Find the dependencies between your services, with the evidence for every one.**
 
-It does **not** parse source code. Code graphs already exist
-([Graphify](https://github.com/safishamsi/graphify),
-[code-review-graph](https://github.com/tirth8205/code-review-graph)); crossdep reads
-their output and adds what they don't do: links *between* services, found in
-contracts, deployment config, runtime traces and docs, joined on one set of names.
+[![CI](https://github.com/vaibhav1805/crossdep/actions/workflows/test.yml/badge.svg)](https://github.com/vaibhav1805/crossdep/actions/workflows/test.yml)
+[![Real data](https://github.com/vaibhav1805/crossdep/actions/workflows/real-data.yml/badge.svg)](https://github.com/vaibhav1805/crossdep/actions/workflows/real-data.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Go](https://img.shields.io/badge/go-1.26-00ADD8.svg)](go.mod)
+[![Release](https://img.shields.io/github/v/release/vaibhav1805/crossdep)](https://github.com/vaibhav1805/crossdep/releases)
 
-```
-$ crossdep dependents payments --depth 2
-DEPTH  NODE           KIND     VIA                    LINK     EVIDENCE                     CONF  FLAGS
-1      orders         service                         grpc     observed,declared,mentioned  0.99  retiring-mentioned
-1      notifications  service  topic:payment.settled  async    declared                     0.75
-1      notifications  service                         code     inferred                     0.60
-2      web            service  orders                 http     observed,declared,mentioned  0.99
-2      inventory      service  orders                 network  observed                     0.90  undeclared
-```
+</div>
 
-## How it works
+crossdep scans one or more repos and works out which services call which: over
+HTTP, gRPC, topics, databases, caches and brokers. Every edge it stores carries
+the file, line, reader and commit it came from, plus a confidence score, in a single
+SQLite file that a CLI and an MCP server can query.
 
-1. **Scope.** Each scan root is walked read-only. A directory with a `go.mod`,
-   `package.json`, `pyproject.toml`, `pom.xml`, `*.csproj`, `Dockerfile` and the
-   like is a service, named from its folder, with the manifest's own name as an
-   alias. A generic folder (`src`, `app`, `server`) takes its parent's name. Test
-   and generated folders (`tests`, `e2e`, `genproto`, `gen`) are read but never
-   become services, and a folder holding two or more services is a workspace,
-   not a service. `crossdep.yaml` can declare services, aliases and ignore globs
-   when the layout isn't obvious (see `crossdep.example.yaml`).
-2. **Readers** turn files into *evidence rows*: `from → to`, a link kind (http,
-   grpc, publish/consume, database, cache, broker, code, mention) and where it came
-   from (file and line, commit, or time window).
-3. **Aliases.** Every name a service is known by (`payments-svc`,
-   `payments-svc.shop.svc.cluster.local`, `payments.v1.PaymentService`, `app: payments`)
-   resolves to one node. Exact and strong matches first; fuzzy matches
-   (`payments-api` → `payments`) are allowed but flagged and lower the confidence.
-4. **Scoring.** Evidence is one of four kinds, strongest first:
+## Why
 
-   | kind       | meaning                                   | from                                  |
-   |------------|-------------------------------------------|---------------------------------------|
-   | observed   | traffic was seen                          | trace service graphs, exported edges  |
-   | declared   | config or a contract says so              | OpenAPI/AsyncAPI/proto, k8s, Helm, compose, env/config |
-   | inferred   | code suggests it                          | Graphify, code-review-graph           |
-   | mentioned  | a person wrote it down                    | Jira, Confluence, ADRs (exported)     |
+- **Know the blast radius before a change.** `crossdep dependents payments --depth 3`
+  lists everything that breaks if `payments` does.
+- **Onboard faster.** A new engineer gets a map of the system, and every arrow on it
+  links back to the manifest or line of code that justifies it.
+- **Give coding agents a map.** The MCP server lets an agent ask "who calls this
+  service, and from which function?" instead of guessing from a single repo.
 
-   An edge's confidence combines the best row of each kind
-   (`1 − Π(1 − cᵢ)`, capped at 0.99). Ten config files saying the same thing do
-   not beat one config file plus one trace: agreement between *independent* kinds
-   is what raises confidence.
-5. **Flags** mark where the sources disagree. These are the interesting edges:
+<p align="center">
+  <img src="docs/images/architecture.svg" alt="crossdep pipeline: rule-based readers turn repos into evidence, an optional model pass writes claims that the readers verify, names are resolved, and everything lands in one SQLite store queried by the CLI and the MCP server" width="900">
+</p>
 
-   | flag                   | meaning |
-   |------------------------|---------|
-   | `undeclared`           | seen in traffic, but no config, contract or code mentions it |
-   | `possibly-dead`        | declared, the caller is traced, yet no traffic was seen |
-   | `retiring-mentioned`   | a ticket or doc talks about retiring/decommissioning it |
-   | `mentioned-only`       | only a person's note says it exists |
-   | `unresolved-target`    | points at a name that matches no known service |
-   | `fuzzy-match`, `ambiguous-alias` | the name join was a guess |
-   | `no-known-producer`, `no-known-consumer` | a topic with only one side |
+crossdep does not parse source code. Code-level facts come from
+[Graphify](https://github.com/safishamsi/graphify) or
+[code-review-graph](https://github.com/tirth8205/code-review-graph) output when it is
+present. crossdep adds what those tools don't: links *between* services, found in
+contracts, deployment config, app config, source text, traces and tickets, and joined
+on one set of names.
 
-Async links are modelled through topic nodes (`topic:order.created`); queries
-derive the service-to-service link and show the topic in the `VIA` column.
-
-## Readers
-
-| reader            | reads                                                     | status |
-|-------------------|-----------------------------------------------------------|--------|
-| contracts         | OpenAPI 3 (provider + client copies), AsyncAPI 2 and 3, `.proto` services | done |
-| kubernetes        | Deployments/StatefulSets/Jobs/Rollouts env, ConfigMaps, Services (DNS aliases), ExternalName, `crossdep.io/depends-on` annotation | done |
-| helm              | `values*.yaml` next to `Chart.yaml`; umbrella charts with one values block per service (`cartService:`) give each block to that service | done |
-| compose           | `docker-compose*.yml`: depends_on, links, environment, build context | done |
-| config            | `.env.example`-style templates, `application*.yml/properties`, `appsettings.json`, `config/settings.yaml` | done |
-| graphify          | `graphify-out/graph.json` (or `--graphify FILE`), cross-service relations only | done |
-| code-review-graph | `.code-review-graph/graph.db` (or `--crg FILE`), opened read-only | done |
-| observed          | `--observed`: JSONL edges or a Prometheus/Tempo `traces_service_graph_request_total` dump | done |
-| mentions          | `--mentions`: JSONL `{from,to,source,text}` exported from Jira/Confluence | done |
-| live traces       | query Prometheus/Tempo directly (`TraceSource` interface) | stub |
-| live Jira/Confluence | query the APIs directly (`TicketSource` interface)     | stub |
-
-After a scan, `note:` lines say what each code graph held (links read, links
-inside known services, links across services), so "no cross-service code
-links" can be told apart from "the graph's paths matched nothing".
-
-Adding a reader means implementing one interface in `internal/readers`:
-`Name() string` and `Read(*scope.Scope) (*model.Batch, error)`.
-
-## Run it
-
-Needs Go 1.26 or newer.
+## Quickstart (60 seconds)
 
 ```sh
-go build -o crossdep ./cmd/crossdep
+# install (Go 1.26+), or download a binary from GitHub Releases
+go install github.com/vaibhav1805/crossdep/cmd/crossdep@latest
 
-# scan one or more repos (paths are only read)
-./crossdep scan ~/src/shop ~/src/platform \
-    --observed service-graph.prom --mentions jira-export.jsonl
+# scan one or more repos; they are only read, and the database lives elsewhere
+crossdep scan ~/src/microservices-demo --db demo.db
 
-./crossdep services
-./crossdep deps orders
-./crossdep dependents payments --depth 3 --min-confidence 0.6
-./crossdep edge web orders          # every piece of evidence for one edge
-./crossdep conflicts --flag possibly-dead
+crossdep deps checkoutservice --db demo.db     # what it calls
+crossdep graph --db demo.db > graph.mmd        # Mermaid (or --format dot)
 ```
 
-Every query takes `--json`. Try it on the bundled fixture:
+Real output on [GoogleCloudPlatform/microservices-demo](https://github.com/GoogleCloudPlatform/microservices-demo) (trimmed):
 
-```sh
-./crossdep scan testdata/shop --db /tmp/shop.db \
-    --graphify testdata/inputs/graphify-graph.json \
-    --observed testdata/inputs/observed.prom \
-    --mentions testdata/inputs/mentions.jsonl
-./crossdep conflicts --db /tmp/shop.db
+```
+$ crossdep deps checkoutservice
+checkoutservice depends on:
+DEPTH  NODE                   KIND     VIA  LINK  EVIDENCE           CONF  FLAGS
+1      cartservice            service       grpc  declared,inferred  0.94
+1      currencyservice        service       grpc  declared,inferred  0.94
+1      emailservice           service       grpc  declared,inferred  0.94
+1      paymentservice         service       grpc  declared,inferred  0.94
+1      productcatalogservice  service       grpc  declared,inferred  0.94
+1      shippingservice        service       grpc  declared,inferred  0.94
+
+$ crossdep edge checkoutservice paymentservice
+checkoutservice -> paymentservice  [grpc]  confidence 0.94  evidence: declared,inferred
+KIND      LINK  READER      SOURCE                                                           COMMIT/WINDOW  CONF  MATCH  DETAIL
+declared  grpc  kubernetes  microservices-demo/kubernetes-manifests/checkoutservice.yaml:62  d2e4dbdd50de   0.80  exact  address in PAYMENT_SERVICE_ADDR
+declared  grpc  kubernetes  microservices-demo/release/kubernetes-manifests.yaml:216         d2e4dbdd50de   0.80  exact  address in PAYMENT_SERVICE_ADDR
+inferred  grpc  grpc-stubs  microservices-demo/src/checkoutservice/main.go:370               d2e4dbdd50de   0.70  exact  client stub for gRPC service PaymentService
 ```
 
-### MCP
+Every query takes `--json`. The full walkthrough is in [docs/quickstart.md](docs/quickstart.md).
 
-`crossdep mcp --db crossdep.db` serves five read-only tools over stdio:
+## Tested on real systems
+
+CI scans five public multi-service repos at pinned commits and compares the result
+with a hand-written truth file for each ([testdata/real/](testdata/real/)).
+
+| Repo | Edges found | Expected edges | Recall | Precision |
+|---|---:|---:|---:|---:|
+| [GoogleCloudPlatform/microservices-demo](https://github.com/GoogleCloudPlatform/microservices-demo) | 17 | 17 | 1.00 | 1.00 |
+| [open-telemetry/opentelemetry-demo](https://github.com/open-telemetry/opentelemetry-demo) | 71 | 33 | 1.00 | 1.00 |
+| [instana/robot-shop](https://github.com/instana/robot-shop) | 21 | 20 | 1.00 | 1.00 |
+| [spring-petclinic/spring-petclinic-microservices](https://github.com/spring-petclinic/spring-petclinic-microservices) | 18 | 16 | 1.00 | 1.00 |
+| [FudanSELab/train-ticket](https://github.com/FudanSELab/train-ticket) | 194 | 34 | 1.00 | 1.00 |
+
+Expected edges were written from each project's README, compose files and code;
+precision is measured over edges from the services each truth file lists as complete,
+which is why "edges found" can exceed "expected". Method and caveats:
+[docs/accuracy.md](docs/accuracy.md).
+
+This is `crossdep graph` on robot-shop, rendered by GitHub (static renders:
+[robot-shop](docs/images/robot-shop.svg), [microservices-demo](docs/images/microservices-demo.svg),
+[opentelemetry-demo](docs/images/opentelemetry-demo.svg)):
+
+```mermaid
+flowchart LR
+  n_cart["cart"]:::service
+  n_catalogue["catalogue"]:::service
+  n_dispatch["dispatch"]:::service
+  n_load["load"]:::service
+  n_load_gen["load-gen"]:::service
+  n_mongo["mongo"]:::service
+  n_mysql["mysql"]:::service
+  n_payment["payment"]:::service
+  n_rabbitmq{{"rabbitmq"}}:::broker
+  n_ratings["ratings"]:::service
+  n_redis[("redis")]:::cache
+  n_shipping["shipping"]:::service
+  n_user["user"]:::service
+  n_web["web"]:::service
+  n_cart -.->|network| n_catalogue
+  n_cart -->|depends| n_redis
+  n_catalogue -->|depends| n_mongo
+  n_dispatch -->|depends| n_rabbitmq
+  n_load -->|http| n_web
+  n_load_gen -->|http| n_web
+  n_payment -.->|network| n_cart
+  n_payment -->|depends| n_rabbitmq
+  n_payment -.->|network| n_user
+  n_ratings -.->|http| n_catalogue
+  n_ratings -->|depends| n_mysql
+  n_shipping -->|network| n_cart
+  n_shipping -->|database| n_mysql
+  n_user -->|depends| n_mongo
+  n_user -->|depends| n_redis
+  n_web -->|network| n_cart
+  n_web -->|depends,network| n_catalogue
+  n_web -->|depends,network| n_payment
+  n_web -->|network| n_ratings
+  n_web -->|depends,network| n_shipping
+  n_web -->|depends,network| n_user
+  classDef service fill:#e8f0fe,stroke:#3367d6,color:#1a1a1a
+  classDef cache fill:#fce8e6,stroke:#c5221f,color:#1a1a1a
+  classDef broker fill:#e6f4ea,stroke:#137333,color:#1a1a1a
+```
+
+## Features
+
+**Evidence, graded and scored.** Each piece of evidence is one of four kinds,
+strongest first: *observed* (traffic was seen), *declared* (config or a contract says
+so), *inferred* (code suggests it) and *mentioned* (a person wrote it down). An edge's
+confidence combines the best row of each kind (`1 − Π(1 − cᵢ)`, capped at 0.99), so
+agreement between independent kinds raises confidence and ten copies of one config
+file do not. Flags mark where sources disagree (`undeclared`, `possibly-dead`,
+`retiring-mentioned`, `mentioned-only`, `unresolved-target`, `fuzzy-match`,
+`ambiguous-alias`, `no-known-producer`, `no-known-consumer`); `crossdep conflicts`
+lists them.
+
+**Two tiers.** Tier 1 is service-to-service edges. Tier 2 is the code behind each
+edge: the calling function in one service and the handler in the other.
+
+<p align="center">
+  <img src="docs/images/two-tier-checkout.svg" alt="microservices-demo checkoutservice with its service edges and the caller and handler functions behind them" width="760">
+</p>
+
+```
+$ crossdep edge checkoutservice cartservice --code
+checkoutservice -> cartservice: 4 code link(s)
+ROLE     CALLER                                              CALLEE                                                                    READER
+caller   .getUserCart() (src/checkoutservice/main.go:324)    -                                                                         grpc-stubs
+caller   .emptyUserCart() (src/checkoutservice/main.go:332)  -                                                                         grpc-stubs
+handler  -                                                   CartService.GetCart() (src/cartservice/src/services/CartService.cs:40)    grpc-stubs
+handler  -                                                   CartService.EmptyCart() (src/cartservice/src/services/CartService.cs:45)  grpc-stubs
+```
+
+**Readers.** Each reader turns files into evidence rows. Adding one means
+implementing the `Reader` interface in [`internal/readers`](internal/readers).
+
+| Reader | Reads |
+|---|---|
+| `contracts` | OpenAPI 3 (provider and client copies), AsyncAPI 2 and 3, `.proto` services |
+| `kubernetes` | workload env, ConfigMaps, Services (DNS aliases), ExternalName, `crossdep.io/depends-on` |
+| `helm` | `values*.yaml` beside `Chart.yaml`, including umbrella charts |
+| `compose` | `docker-compose*.yml`: depends_on, links, environment, build context |
+| `config` | `.env.example`-style templates, `application*.yml/properties`, `appsettings.json` |
+| `code-literals` | addresses of known services written as string literals in source |
+| `grpc-stubs` | protoc-generated client and server names, paired rpc by rpc |
+| `graphify`, `code-review-graph` | cross-service links from their output, opened read-only |
+| `observed` | `--observed`: JSONL edges or a `traces_service_graph_request_total` dump |
+| `mentions` | `--mentions`: JSONL exported from Jira or Confluence |
+| `crossdeps` | `crossdeps.yaml` claims from the model pass (`--docs`) |
+
+Live Prometheus/Tempo and Jira/Confluence sources exist as interfaces with stub
+implementations; use exported files for now.
+
+**Optional model pass, verified.** `crossdep docs ROOT --out DIR` has a model write
+one structure doc per service, with file-and-line evidence. `crossdep yaml DIR --check ROOT`
+turns the docs into `crossdeps.yaml` claims and records which rule-based readers back
+each one, so the model never checks itself. Model claims score as *inferred* and never
+outrank config or traffic. Set `CROSSDEP_LLM` (`anthropic`, `bedrock` or `command`)
+and `CROSSDEP_MODEL=<model id>`; there is no default model.
+
+**Semantic search.** `crossdep scan --docs DIR` (or `crossdep ingest --docs DIR`) loads
+the docs into SQLite full-text search plus optional embeddings, and
+`crossdep find "who stores shopping carts"` returns services ranked by keyword,
+semantic or hybrid match. `crossdep owner FILE` says which service owns a file.
+
+**MCP server.** `crossdep mcp --db crossdep.db` serves eight read-only tools over stdio:
 `list_services`, `get_dependencies`, `get_dependents`, `get_edge_evidence`,
-`list_conflicts`. For Claude Code:
+`list_conflicts`, `find_services`, `get_edge_code`, `get_owner`. Register it with any
+MCP client:
 
-```sh
-claude mcp add crossdep -- /path/to/crossdep mcp --db /path/to/crossdep.db
+```json
+{ "mcpServers": { "crossdep": { "command": "/path/to/crossdep", "args": ["mcp", "--db", "/path/to/crossdep.db"] } } }
 ```
 
 ## Safety
 
-- **Read-only over scanned repos.** Nothing is written inside a scan root; the
-  scan refuses a `--db` path inside one. git is only asked for `rev-parse HEAD`
-  and `status`.
-- **Secrets are never read.** `.env`, `*.env`, key and certificate files,
-  `.npmrc`, `.netrc`, credentials files, Terraform state and anything named
-  `secret` are skipped unopened (`.env.example`/`.sample`/`.template` are read).
-  Kubernetes `Secret`, `SealedSecret` and `ExternalSecret` objects and
-  `secretKeyRef` values are skipped. Config keys that look like passwords, tokens
-  or keys are ignored, and credentials in URLs are stripped before anything is
-  stored. The scan prints how many secret-looking files it skipped.
-- **A known limit of that rule:** some projects keep plain service addresses in a
-  committed `.env` (the OpenTelemetry demo does). crossdep still skips it, so
-  those links have to come from compose, manifests or code instead.
+- **Read-only over scanned repos.** Nothing is written inside a scan root; `scan` and
+  `docs` refuse an output path inside one. git is only asked for `rev-parse HEAD` and
+  `status`.
+- **Secrets are never read.** `.env`, `*.env`, key and certificate files, `.npmrc`,
+  `.netrc`, credentials files, Terraform state and anything named `secret` are skipped
+  unopened (`.env.example`/`.sample`/`.template` are read). Kubernetes `Secret`,
+  `SealedSecret` and `ExternalSecret` objects and `secretKeyRef` values are skipped,
+  config keys that look like passwords, tokens or keys are ignored, and credentials in
+  URLs are stripped before anything is stored. The scan reports how many
+  secret-looking files it skipped.
+- **Known limit:** some projects keep plain service addresses in a committed `.env`
+  (the OpenTelemetry demo does). crossdep still skips it, so those links must come
+  from compose, manifests or code.
 
-## Development and tests
+## Documentation
+
+| Page | Covers |
+|---|---|
+| [Quickstart](docs/quickstart.md) | install, first scan, first queries |
+| [Concepts](docs/concepts.md) | services and aliases, evidence kinds, scoring, flags, tiers |
+| [CLI reference](docs/reference/cli.md) | every command and flag |
+| [MCP reference](docs/reference/mcp.md) | the eight tools and their inputs |
+| [Accuracy](docs/accuracy.md) | how the real-data numbers are measured |
+| [FAQ](docs/faq.md) | common questions |
+
+For repos with an unusual layout, `crossdep.yaml` can declare services, aliases and
+ignore globs; see [crossdep.example.yaml](crossdep.example.yaml).
+
+## Development
 
 ```sh
 go vet ./... && go test ./...
 ```
 
-Two kinds of tests, each with its own workflow in `.github/workflows/`:
+- **Mock data** ([test.yml](.github/workflows/test.yml), every push and pull request,
+  no network): every reader on small generated repos, including malformed input,
+  symlinks and cancelled scans; the store's scoring, flags and alias joins; the CLI
+  and every MCP tool end to end on `testdata/shop`, a five-service fixture with a
+  planted `.env` and a k8s Secret that the tests check never reach the database.
+- **Real data** ([real-data.yml](.github/workflows/real-data.yml), pushes to main,
+  weekly and on demand): clones the five repos above at pinned commits, builds
+  Graphify and code-review-graph output, and checks each truth file. To run it
+  locally, point `CROSSDEP_REAL_MICROSERVICES_DEMO`, `CROSSDEP_REAL_OTEL_DEMO`,
+  `CROSSDEP_REAL_ROBOT_SHOP`, `CROSSDEP_REAL_PETCLINIC` and `CROSSDEP_REAL_TRAIN_TICKET`
+  at clones and run `go test -run Real ./cmd/crossdep/`; tests without a clone skip.
 
-- **Mock data** (`test.yml`, every push and pull request). Every reader is
-  tested on small generated repos, including malformed YAML, JSON and SQLite,
-  empty and oversized files, symlinks and cancelled scans. The store is tested
-  for scoring, flags, alias joins, ambiguous names, walks and refusing to
-  overwrite foreign files. The CLI and all MCP tools are tested end to end on
-  `testdata/shop`, a five-service fixture (Node, Go, Python, Java, plus a
-  worker) with k8s, Helm and compose files, a planted `.env` and a k8s Secret
-  that the tests check never reach the database. The trace and Jira inputs in
-  `testdata/inputs` are synthetic samples in the export formats, not recordings
-  from a real system.
-- **Real data** (`real-data.yml`, on pushes to main, weekly and on demand).
-  Clones [microservices-demo](https://github.com/GoogleCloudPlatform/microservices-demo)
-  and [opentelemetry-demo](https://github.com/open-telemetry/opentelemetry-demo)
-  at pinned commits, builds Graphify and code-review-graph output in the clones,
-  and checks the dependencies those projects document (for example checkout →
-  payment, cart → redis-cart). Run it locally by pointing
-  `CROSSDEP_REAL_MICROSERVICES_DEMO` and `CROSSDEP_REAL_OTEL_DEMO` at clones;
-  without them the tests skip.
+## Contributing
 
-What is not covered by real data: live trace backends and Jira, which need
-credentials (their readers are stubs; use exported files), and topics that
-exist only in code (neither demo declares its Kafka topics in config).
+Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Commit
+messages follow [Conventional Commits](https://www.conventionalcommits.org/).
 
-## Licence
+## License
 
-Apache 2.0. See `LICENSE`.
+Apache 2.0. See [LICENSE](LICENSE).
