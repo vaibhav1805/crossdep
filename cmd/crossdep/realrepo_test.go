@@ -126,11 +126,13 @@ func TestRealMicroservicesDemo(t *testing.T) {
 func TestRealOpenTelemetryDemo(t *testing.T) {
 	root := realRepo(t, "CROSSDEP_REAL_OTEL_DEMO")
 	r := scanReal(t, root)
-	// docker-compose.yml depends_on and the project's architecture page.
+	// The project's architecture page, address env and code. The frontend
+	// gets quotes through shipping's /get-quote, so it has no quote edge;
+	// its depends_on quote only orders startup (issue 6).
 	wantAll(t, "checkout deps", direct(t, r.db, "checkout", true),
 		"cart", "currency", "email", "kafka", "payment", "product-catalog", "shipping")
 	wantAll(t, "frontend deps", direct(t, r.db, "frontend", true),
-		"ad", "cart", "checkout", "currency", "product-catalog", "quote", "recommendation", "shipping")
+		"ad", "cart", "checkout", "currency", "product-catalog", "recommendation", "shipping")
 	var nodes []struct {
 		ID   string `json:"id"`
 		Kind string `json:"kind"`

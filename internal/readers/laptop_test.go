@@ -168,3 +168,16 @@ func TestSpringCloud(t *testing.T) {
 }
 
 var _ = model.EdgeStartOrder
+
+// A graph link out of a build file (an all-in-one image's pom listing every
+// service's war, as in TeaStore) is packaging, not a call.
+func TestBuildFileLinksAreNotCalls(t *testing.T) {
+	for f, want := range map[string]bool{
+		"utilities/all/pom.xml": true, "a/build.gradle.kts": true, "src/Basket.API/Basket.API.csproj": true,
+		"web/package.json": true, "a/Main.java": false, "a/config.xml": false,
+	} {
+		if got := buildFile(f); got != want {
+			t.Errorf("buildFile(%q) = %v, want %v", f, got, want)
+		}
+	}
+}

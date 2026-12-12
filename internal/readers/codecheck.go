@@ -49,7 +49,10 @@ func (lc *linkCheck) accept(from, to *scope.Service, callerFile, calleeFile stri
 	}
 	// A README that names another service's README, or a manifest that a
 	// graph read as code, says nothing about calls.
-	if (callerFile != "" && !hasExt(callerFile, codeExts...)) || (calleeFile != "" && !hasExt(calleeFile, codeExts...)) {
+	// A build file that lists another module (an all-in-one image's pom
+	// bundling every service's war) is packaging, not a call.
+	if (callerFile != "" && (!hasExt(callerFile, codeExts...) || buildFile(callerFile))) ||
+		(calleeFile != "" && (!hasExt(calleeFile, codeExts...) || buildFile(calleeFile))) {
 		lc.nonCode[k]++
 		return false
 	}
@@ -102,6 +105,13 @@ func (lc *linkCheck) imports(callerFile, calleeFile string) bool {
 		if ns == "" {
 			return true
 		}
+		// Extension methods are often declared in the framework's own
+		// namespace (namespace Microsoft.Extensions.Hosting), so every
+		// service that uses the framework "imports" them. That names the
+		// framework, not the service that extends it.
+		if frameworkNS(ns) {
+			return false
+		}
 		return strings.Contains(caller, "using "+ns) || strings.Contains(caller, ns+".")
 	case ".go":
 		dir := filepath.Base(filepath.Dir(calleeFile))
@@ -112,6 +122,28 @@ func (lc *linkCheck) imports(callerFile, calleeFile string) bool {
 		return regexp.MustCompile(`(require\(|from\s+|import\s*\()\s*['"][^'"\n]*\b` + regexp.QuoteMeta(stem) + `(\.\w+)?['"]`).MatchString(caller)
 	}
 	return true
+}
+
+// buildFile reports a build manifest, which graphs may read as code.
+func buildFile(path string) bool {
+	b := strings.ToLower(filepath.Base(path))
+	switch b {
+	case "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+		"package.json", "go.mod", "cargo.toml", "pyproject.toml", "setup.py", "build.xml":
+		return true
+	}
+	return hasExt(b, ".csproj", ".fsproj", ".vbproj", ".sln", ".props", ".targets")
+}
+
+// frameworkNS reports a .NET namespace that belongs to the platform, not to
+// the project that declares something in it.
+func frameworkNS(ns string) bool {
+	for _, p := range []string{"System", "Microsoft"} {
+		if ns == p || strings.HasPrefix(ns, p+".") {
+			return true
+		}
+	}
+	return false
 }
 
 func (lc *linkCheck) declared(abs string, re *regexp.Regexp) string {
@@ -140,7 +172,7 @@ func (lc *linkCheck) summary() string {
 		parts = append(parts, fmt.Sprintf("%d links across %d service pairs matched only by name, without an import, and were dropped", n, len(lc.nameOnly)))
 	}
 	if n := sumPairs(lc.nonCode); n > 0 {
-		parts = append(parts, fmt.Sprintf("%d links between docs or other non-code files were dropped", n))
+		parts = append(parts, fmt.Sprintf("%d links between docs, build files or other non-code files were dropped", n))
 	}
 	return strings.Join(parts, "; ")
 }
