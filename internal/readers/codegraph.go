@@ -26,6 +26,7 @@ type crossLinks struct {
 	seen, placed, cross int
 	links               []model.CodeLink
 	perPair             map[[2]string]int
+	check               *linkCheck
 }
 
 // maxLinksPerPair caps the code-level links kept per service pair.
@@ -49,7 +50,10 @@ func (c *crossLinks) note(b *model.Batch, file string) {
 		b.Warnings = append(b.Warnings, msg+"; its paths matched no scanned service, check the scan roots")
 		return
 	}
-	if c.placed > 0 && c.cross == 0 {
+	if extra := c.check.summary(); extra != "" {
+		msg += "; " + extra
+	}
+	if c.placed > 0 && len(c.pairs) == 0 {
 		// The usual case: services call each other over the network, which a
 		// code graph cannot see. Service edges come from the other readers.
 		msg += "; services here talk over the network, not through shared code, so service edges come from contracts, config and code addresses"
@@ -57,11 +61,14 @@ func (c *crossLinks) note(b *model.Batch, file string) {
 	b.Notes = append(b.Notes, msg)
 }
 
-func newCrossLinks(reader string) *crossLinks {
-	return &crossLinks{reader: reader, pairs: map[[2]string]*pairAcc{}, perPair: map[[2]string]int{}}
+func newCrossLinks(reader string, sc *scope.Scope) *crossLinks {
+	return &crossLinks{reader: reader, pairs: map[[2]string]*pairAcc{}, perPair: map[[2]string]int{}, check: newLinkCheck(sc)}
 }
 
-func (c *crossLinks) add(from, to *scope.Service, relation string, conf float64, source string, line int, caller, callee string) {
+// add records one link. callerFile and calleeFile are absolute paths of the
+// code at each end, when the graph gives them; they let the link check ask
+// whether the caller really imports the callee.
+func (c *crossLinks) add(from, to *scope.Service, relation string, conf float64, source string, line int, caller, callee, callerFile, calleeFile string) {
 	c.seen++
 	if from == nil || to == nil {
 		return
@@ -71,6 +78,9 @@ func (c *crossLinks) add(from, to *scope.Service, relation string, conf float64,
 		return
 	}
 	c.cross++
+	if !c.check.accept(from, to, callerFile, calleeFile) {
+		return
+	}
 	k := [2]string{from.Name, to.Name}
 	a := c.pairs[k]
 	if a == nil {
@@ -200,6 +210,7 @@ func (g Graphify) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, erro
 		}
 		owner := map[string]*scope.Service{}
 		qid := map[string]string{}
+		nodeFile := map[string]string{}
 		for _, n := range gj.Nodes {
 			if n.SourceFile == "" {
 				continue // external library node
@@ -212,6 +223,7 @@ func (g Graphify) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, erro
 			if svc == nil {
 				continue
 			}
+			nodeFile[n.ID] = absFile(sc, base, n.SourceFile)
 			rel := repoRel(svc.Root, base, n.SourceFile)
 			id := svc.Root.Name + ":" + n.ID
 			qid[n.ID] = id
@@ -223,7 +235,7 @@ func (g Graphify) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, erro
 			}
 			b.CodeNodes = append(b.CodeNodes, model.CodeNode{ID: id, Repo: svc.Root.Name, Label: label, File: rel, Line: line, Service: svc.Name})
 		}
-		cl := newCrossLinks("graphify")
+		cl := newCrossLinks("graphify", sc)
 		for _, l := range gj.Links {
 			if !graphifyRelations[l.Relation] {
 				continue
@@ -234,7 +246,15 @@ func (g Graphify) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, erro
 			}
 			line := 0
 			fmt.Sscanf(strings.TrimPrefix(l.SourceLocation, "L"), "%d", &line)
-			cl.add(owner[l.Source], owner[l.Target], l.Relation, conf, filepath.ToSlash(l.SourceFile), line, qid[l.Source], qid[l.Target])
+			callerFile := nodeFile[l.Source]
+			if l.SourceFile != "" {
+				callerFile = absFile(sc, base, l.SourceFile)
+			}
+			calleeFile := nodeFile[l.Target]
+			if l.Relation == "depends_on" {
+				callerFile, calleeFile = "", "" // a build-file dependency: no import to check
+			}
+			cl.add(owner[l.Source], owner[l.Target], l.Relation, conf, filepath.ToSlash(l.SourceFile), line, qid[l.Source], qid[l.Target], callerFile, calleeFile)
 		}
 		cl.emit(b)
 		cl.note(b, p)
@@ -258,6 +278,30 @@ func repoRel(root *scope.Root, base, p string) string {
 		return filepath.ToSlash(rel)
 	}
 	return filepath.ToSlash(p)
+}
+
+// absFile resolves a code graph path to an existing absolute path, or "".
+func absFile(sc *scope.Scope, base, p string) string {
+	if p == "" {
+		return ""
+	}
+	p = filepath.FromSlash(p)
+	if filepath.IsAbs(p) {
+		if fileExists(p) {
+			return p
+		}
+		return ""
+	}
+	tries := []string{filepath.Join(base, p)}
+	for _, r := range sc.Roots {
+		tries = append(tries, filepath.Join(r.Path, p), filepath.Join(filepath.Dir(r.Path), p))
+	}
+	for _, t := range tries {
+		if fileExists(t) {
+			return filepath.Clean(t)
+		}
+	}
+	return ""
 }
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
@@ -360,7 +404,7 @@ func (c CodeReviewGraph) readDB(ctx context.Context, sc *scope.Scope, p string, 
 		cache[fp] = s
 		return s
 	}
-	cl := newCrossLinks("code-review-graph")
+	cl := newCrossLinks("code-review-graph", sc)
 	for rows.Next() {
 		var kind, src, tgt, fp string
 		var line int
@@ -381,7 +425,8 @@ func (c CodeReviewGraph) readDB(ctx context.Context, sc *scope.Scope, p string, 
 		if from != nil && to != nil {
 			caller, callee = from.Root.Name+":crg:"+src, to.Root.Name+":crg:"+tgt
 		}
-		cl.add(from, to, strings.ToLower(kind), 0.6*clamp(conf), filepath.ToSlash(fp), line, caller, callee)
+		cl.add(from, to, strings.ToLower(kind), 0.6*clamp(conf), filepath.ToSlash(fp), line, caller, callee,
+			absFile(sc, base, fp), absFile(sc, base, toFile))
 	}
 	if err := rows.Err(); err != nil {
 		return err

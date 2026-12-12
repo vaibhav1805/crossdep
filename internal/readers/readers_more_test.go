@@ -455,8 +455,8 @@ func graphJSON(t *testing.T, nodes []map[string]string, links []map[string]strin
 
 func TestGraphifyCrossServiceLinks(t *testing.T) {
 	sc := setup(t, map[string]string{
-		"a/go.mod": "module a\n", "a/main.go": "package main\n",
-		"b/go.mod": "module b\n", "b/lib.go": "package b\n", "b/util.go": "package b\n",
+		"a/go.mod": "module example.com/a\n", "a/main.go": "package main\n\nimport \"example.com/b\"\n",
+		"b/go.mod": "module example.com/b\n", "b/lib.go": "package b\n", "b/util.go": "package b\n",
 	})
 	root := sc.Roots[0].Path
 	nodes := []map[string]string{
