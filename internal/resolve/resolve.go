@@ -147,6 +147,11 @@ func AnalyzeValue(key, value string) []Target {
 	if i := strings.LastIndexAny(key, ".:"); i >= 0 {
 		lastKey = key[i+1:]
 	}
+	// JSON Schema ids ("$schema": "https://flagd.dev/schema/...") name the
+	// file's format, not a service.
+	if lastKey == "$schema" || lastKey == "$id" || lastKey == "$ref" {
+		return nil
+	}
 	// Topics and queues by key name, unless the value is clearly an address.
 	if isTopicKey(lastKey) && !strings.Contains(value, "://") && !allHostPorts(value) {
 		edge := model.EdgeTopic
@@ -218,9 +223,15 @@ func addressKey(key string, words map[string]bool) bool {
 // variable is unset.
 var placeholderDefault = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_.]*(?::-|:|-)([^{}]*)\}`)
 
+// otelEnvRef matches the "${env:" provider prefix of collector configs.
+var otelEnvRef = regexp.MustCompile(`\$\{env:`)
+
 // expandDefaults replaces ${VAR:-default} and ${VAR-default} by the default,
 // innermost first (${A:-${B:-http://api:5001}}).
 func expandDefaults(v string) string {
+	// The OpenTelemetry collector writes ${env:NAME} and ${env:NAME:-default};
+	// "env:" is a provider prefix, not a variable with a default.
+	v = otelEnvRef.ReplaceAllString(v, "${")
 	for i := 0; i < 4 && strings.Contains(v, "${"); i++ {
 		n := placeholderDefault.ReplaceAllString(v, "$1")
 		if n == v {

@@ -168,3 +168,18 @@ func TestExpandDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestOtelEnvRefsAndSchemaKeys(t *testing.T) {
+	if got := ExpandDefaults("${env:JAEGER_HOST}:${env:JAEGER_GRPC_PORT}"); got != "${JAEGER_HOST}:${JAEGER_GRPC_PORT}" {
+		t.Fatalf("unset collector env refs must stay unexpanded, got %q", got)
+	}
+	if got := ExpandDefaults("${env:OTEL_HOST:-collector}:4317"); got != "collector:4317" {
+		t.Fatalf("collector env default: got %q", got)
+	}
+	if ts := AnalyzeValue("receivers.otlp.protocols.grpc.endpoint", "${env:JAEGER_HOST}:${env:JAEGER_GRPC_PORT}"); len(ts) != 0 {
+		t.Fatalf("unset env refs are not hosts: %+v", ts)
+	}
+	if ts := AnalyzeValue("$schema", "https://flagd.dev/schema/v0/flags.json"); len(ts) != 0 {
+		t.Fatalf("$schema is not a dependency: %+v", ts)
+	}
+}
