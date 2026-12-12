@@ -24,7 +24,12 @@ type crossLinks struct {
 	// seen, placed and cross count links read, links with both ends inside a
 	// scanned service, and links between two different services.
 	seen, placed, cross int
+	links               []model.CodeLink
+	perPair             map[[2]string]int
 }
+
+// maxLinksPerPair caps the code-level links kept per service pair.
+const maxLinksPerPair = 25
 
 type pairAcc struct {
 	count     int
@@ -48,10 +53,10 @@ func (c *crossLinks) note(b *model.Batch, file string) {
 }
 
 func newCrossLinks(reader string) *crossLinks {
-	return &crossLinks{reader: reader, pairs: map[[2]string]*pairAcc{}}
+	return &crossLinks{reader: reader, pairs: map[[2]string]*pairAcc{}, perPair: map[[2]string]int{}}
 }
 
-func (c *crossLinks) add(from, to *scope.Service, relation string, conf float64, source string, line int) {
+func (c *crossLinks) add(from, to *scope.Service, relation string, conf float64, source string, line int, caller, callee string) {
 	c.seen++
 	if from == nil || to == nil {
 		return
@@ -69,12 +74,18 @@ func (c *crossLinks) add(from, to *scope.Service, relation string, conf float64,
 	}
 	a.count++
 	a.relations[relation]++
+	if caller != "" && callee != "" && c.perPair[k] < maxLinksPerPair {
+		c.perPair[k]++
+		c.links = append(c.links, model.CodeLink{From: from.Name, To: to.Name, Caller: caller, Callee: callee,
+			Relation: relation, Source: source, Line: line, Reader: c.reader})
+	}
 	if conf > a.best || a.source == "" {
 		a.best, a.source, a.line = conf, source, line
 	}
 }
 
 func (c *crossLinks) emit(b *model.Batch) {
+	b.CodeLinks = append(b.CodeLinks, c.links...)
 	keys := make([][2]string, 0, len(c.pairs))
 	for k := range c.pairs {
 		keys = append(keys, k)
@@ -159,9 +170,11 @@ func (g Graphify) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, erro
 		}
 		var gj struct {
 			Nodes []struct {
-				ID         string `json:"id"`
-				SourceFile string `json:"source_file"`
-				Repo       string `json:"repo"`
+				ID             string `json:"id"`
+				Label          string `json:"label"`
+				SourceFile     string `json:"source_file"`
+				SourceLocation string `json:"source_location"`
+				Repo           string `json:"repo"`
 			} `json:"nodes"`
 			Links []struct {
 				Source         string `json:"source"`
@@ -181,6 +194,7 @@ func (g Graphify) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, erro
 			base = filepath.Dir(base)
 		}
 		owner := map[string]*scope.Service{}
+		qid := map[string]string{}
 		for _, n := range gj.Nodes {
 			if n.SourceFile == "" {
 				continue // external library node
@@ -190,6 +204,19 @@ func (g Graphify) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, erro
 				svc = serviceByName(sc, n.Repo)
 			}
 			owner[n.ID] = svc
+			if svc == nil {
+				continue
+			}
+			rel := repoRel(svc.Root, base, n.SourceFile)
+			id := svc.Root.Name + ":" + n.ID
+			qid[n.ID] = id
+			line := 0
+			fmt.Sscanf(strings.TrimPrefix(n.SourceLocation, "L"), "%d", &line)
+			label := n.Label
+			if label == "" {
+				label = n.ID
+			}
+			b.CodeNodes = append(b.CodeNodes, model.CodeNode{ID: id, Repo: svc.Root.Name, Label: label, File: rel, Line: line, Service: svc.Name})
 		}
 		cl := newCrossLinks("graphify")
 		for _, l := range gj.Links {
@@ -202,13 +229,33 @@ func (g Graphify) Read(ctx context.Context, sc *scope.Scope) (*model.Batch, erro
 			}
 			line := 0
 			fmt.Sscanf(strings.TrimPrefix(l.SourceLocation, "L"), "%d", &line)
-			cl.add(owner[l.Source], owner[l.Target], l.Relation, conf, filepath.ToSlash(l.SourceFile), line)
+			cl.add(owner[l.Source], owner[l.Target], l.Relation, conf, filepath.ToSlash(l.SourceFile), line, qid[l.Source], qid[l.Target])
 		}
 		cl.emit(b)
 		cl.note(b, p)
 	}
 	return b, nil
 }
+
+// repoRel turns a code graph path into a path relative to the repo root.
+func repoRel(root *scope.Root, base, p string) string {
+	p = filepath.FromSlash(p)
+	abs := p
+	if !filepath.IsAbs(p) {
+		abs = filepath.Join(base, p)
+		if _, err := os.Stat(abs); err != nil {
+			if alt := filepath.Join(root.Path, p); fileExists(alt) {
+				abs = alt
+			}
+		}
+	}
+	if rel, err := filepath.Rel(root.Path, abs); err == nil && !strings.HasPrefix(rel, "..") {
+		return filepath.ToSlash(rel)
+	}
+	return filepath.ToSlash(p)
+}
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func serviceByName(sc *scope.Scope, name string) *scope.Service {
 	for _, s := range sc.Services {
@@ -324,7 +371,12 @@ func (c CodeReviewGraph) readDB(ctx context.Context, sc *scope.Scope, p string, 
 		if toFile == "" {
 			continue // unresolved bare name: no way to place it
 		}
-		cl.add(from, own(toFile), strings.ToLower(kind), 0.6*clamp(conf), filepath.ToSlash(fp), line)
+		to := own(toFile)
+		var caller, callee string
+		if from != nil && to != nil {
+			caller, callee = from.Root.Name+":crg:"+src, to.Root.Name+":crg:"+tgt
+		}
+		cl.add(from, to, strings.ToLower(kind), 0.6*clamp(conf), filepath.ToSlash(fp), line, caller, callee)
 	}
 	if err := rows.Err(); err != nil {
 		return err

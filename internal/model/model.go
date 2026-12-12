@@ -15,6 +15,13 @@ const (
 	Mentioned EvidenceKind = "mentioned" // tickets, wiki pages, PR text
 )
 
+// Readers of crossdeps.yaml entries. A claim only the model made scores as
+// inferred and, with no other reader behind it, is flagged model-only.
+const (
+	ReaderModelClaim  = "crossdeps-model"
+	ReaderManualEntry = "crossdeps-manual"
+)
+
 // AllEvidenceKinds lists kinds from strongest to weakest.
 var AllEvidenceKinds = []EvidenceKind{Observed, Declared, Inferred, Mentioned}
 
@@ -100,7 +107,54 @@ type Batch struct {
 	Warnings        []string
 	// Notes are short facts about what a reader saw, shown after a scan.
 	Notes []string
+	// Tier 2: code nodes from a code graph, code-level links that cross a
+	// service boundary, and code a structure doc cites for an edge.
+	CodeNodes []CodeNode
+	CodeLinks []CodeLink
+	CodeRefs  []CodeRef
 }
+
+// CodeNode is a function, class or file from a code graph. ID is
+// "<repo>:<graph id>" because graph ids are only unique inside a repo.
+type CodeNode struct {
+	ID      string
+	Repo    string
+	Label   string
+	File    string // relative to the repo root
+	Line    int
+	Service string // raw name of the owning service
+}
+
+// CodeLink is one code-level link between two services, such as a call from
+// a function in one service to a function in another.
+type CodeLink struct {
+	From, To       string // raw service names
+	Caller, Callee string // code node ids
+	Relation       string
+	Source         string
+	Line           int
+	Reader         string
+}
+
+// CodeRef is code that a structure doc cites for an edge: the caller on the
+// depending side or the handler on the side depended on. The store maps it
+// to the nearest code node at or above the line.
+type CodeRef struct {
+	From, To string // raw names of the edge ends
+	Role     string // caller or handler
+	Repo     string
+	File     string // relative to the repo root
+	Line     int
+	Symbol   string
+	Reader   string
+}
+
+// Code link roles.
+const (
+	RoleCaller   = "caller"
+	RoleHandler  = "handler"
+	RoleCodeLink = "code-link"
+)
 
 // Merge appends other into b.
 func (b *Batch) Merge(other *Batch) {
@@ -113,4 +167,7 @@ func (b *Batch) Merge(other *Batch) {
 	b.ObservedClients = append(b.ObservedClients, other.ObservedClients...)
 	b.Warnings = append(b.Warnings, other.Warnings...)
 	b.Notes = append(b.Notes, other.Notes...)
+	b.CodeNodes = append(b.CodeNodes, other.CodeNodes...)
+	b.CodeLinks = append(b.CodeLinks, other.CodeLinks...)
+	b.CodeRefs = append(b.CodeRefs, other.CodeRefs...)
 }

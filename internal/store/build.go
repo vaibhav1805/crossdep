@@ -324,13 +324,14 @@ func (b *Builder) scoreEdges() []Edge {
 		count     int
 		networked bool
 		retiring  bool
+		readers   map[string]bool
 	}
 	pairs := map[[2]string]*acc{}
 	for _, e := range b.evidence {
 		k := [2]string{e.fromID, e.toID}
 		a := pairs[k]
 		if a == nil {
-			a = &acc{edgeKinds: map[string]bool{}, best: map[model.EvidenceKind]float64{}, resolv: map[string]bool{}}
+			a = &acc{edgeKinds: map[string]bool{}, best: map[model.EvidenceKind]float64{}, resolv: map[string]bool{}, readers: map[string]bool{}}
 			pairs[k] = a
 		}
 		a.edgeKinds[e.EdgeKind] = true
@@ -338,6 +339,7 @@ func (b *Builder) scoreEdges() []Edge {
 			a.best[e.Kind] = e.Confidence
 		}
 		a.resolv[e.resolution] = true
+		a.readers[e.Reader] = true
 		a.count++
 		if e.EdgeKind != model.EdgeCode && e.Kind != model.Mentioned {
 			a.networked = true
@@ -404,6 +406,9 @@ func (b *Builder) scoreEdges() []Edge {
 		if a.retiring {
 			e.Flags = append(e.Flags, "retiring-mentioned")
 		}
+		if len(a.readers) == 1 && a.readers[model.ReaderModelClaim] {
+			e.Flags = append(e.Flags, "model-only")
+		}
 		if b.nodes[k[1]].origin == "unresolved" && toKind == model.KindService {
 			e.Flags = append(e.Flags, "unresolved-target")
 		}
@@ -442,6 +447,7 @@ func (s *Store) Build(sc *scope.Scope, batch *model.Batch, info ScanInfo) (*Summ
 	b.addScope(sc)
 	b.addBatch(batch)
 	edges := b.scoreEdges()
+	codeNodes, codeOwners, codeRows := b.codeRows(batch)
 
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -496,7 +502,11 @@ func (s *Store) Build(sc *scope.Scope, batch *model.Batch, info ScanInfo) (*Summ
 			return nil, err
 		}
 	}
-	sum := &Summary{Nodes: len(b.nodes), Evidence: len(b.evidence), Edges: len(edges), Warnings: b.warnings, Notes: b.notes}
+	if err := writeCode(tx, codeNodes, codeOwners, codeRows); err != nil {
+		return nil, err
+	}
+	sum := &Summary{Nodes: len(b.nodes), Evidence: len(b.evidence), Edges: len(edges), Warnings: b.warnings, Notes: b.notes,
+		CodeNodes: len(codeNodes), CodeLinks: len(codeRows)}
 	for _, e := range edges {
 		if _, err := tx.Exec(`INSERT INTO edges(from_id,to_id,edge_kinds,evidence_kinds,confidence,evidence_count,flags) VALUES(?,?,?,?,?,?,?)`,
 			e.From, e.To, strings.Join(e.EdgeKinds, ","), strings.Join(e.EvidenceKinds, ","), e.Confidence, e.EvidenceCount, strings.Join(e.Flags, ",")); err != nil {
@@ -516,13 +526,16 @@ func (s *Store) Build(sc *scope.Scope, batch *model.Batch, info ScanInfo) (*Summ
 
 // Summary is printed after a scan.
 type Summary struct {
-	Services int      `json:"services"`
-	Nodes    int      `json:"nodes"`
-	Evidence int      `json:"evidence"`
-	Edges    int      `json:"edges"`
-	Flagged  int      `json:"flagged_edges"`
-	Warnings []string `json:"warnings,omitempty"`
-	Notes    []string `json:"notes,omitempty"`
+	Services int `json:"services"`
+	Nodes    int `json:"nodes"`
+	Evidence int `json:"evidence"`
+	Edges    int `json:"edges"`
+	Flagged  int `json:"flagged_edges"`
+	// Tier 2
+	CodeNodes int      `json:"code_nodes"`
+	CodeLinks int      `json:"code_links"`
+	Warnings  []string `json:"warnings,omitempty"`
+	Notes     []string `json:"notes,omitempty"`
 }
 
 // distinctVariants stops a fuzzy join between two names that carry different

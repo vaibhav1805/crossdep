@@ -16,9 +16,8 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/vaibhav1805/crossdep/internal/embed"
 	"github.com/vaibhav1805/crossdep/internal/mcpserver"
-	"github.com/vaibhav1805/crossdep/internal/model"
-	"github.com/vaibhav1805/crossdep/internal/readers"
 	"github.com/vaibhav1805/crossdep/internal/scope"
 	"github.com/vaibhav1805/crossdep/internal/store"
 )
@@ -28,18 +27,36 @@ const version = "0.1.0"
 const usage = `crossdep: cross-service dependency discovery
 
 Usage:
+  crossdep docs ROOT... --out DIR      stage 1: a model writes one structure doc per service
+                                       (DIR/<repo>/services/<service>.md, with file-and-line evidence)
+  crossdep yaml DIR [--check ROOT...]  stage 2: build DIR/<repo>/crossdeps.yaml from the docs;
+                                       --check records which rule-based readers back each claim
   crossdep scan [flags] ROOT...        scan repos (read-only) into the database
+                                       (--docs DIR adds crossdeps.yaml claims and ingests the docs)
+  crossdep ingest --docs DIR           (re)load the structure docs into the database for search
+  crossdep find QUERY [--mode M]       services whose docs match QUERY (keyword, semantic or hybrid)
+  crossdep owner FILE|CODE_NODE        which service owns a file or code node, and doc passages citing it
   crossdep services [--kind K]         list services and other nodes
   crossdep deps SERVICE [--depth N]    what SERVICE depends on
   crossdep dependents SERVICE [--depth N]  who depends on SERVICE (blast radius)
-  crossdep edge FROM TO                one edge and all its evidence
+  crossdep edge FROM TO [--code]       one edge and all its evidence (--code: the code links under it)
   crossdep conflicts [--flag F]        edges where sources disagree
   crossdep mcp                         serve the queries over MCP (stdio)
   crossdep version
 
 Common flags: --db PATH (default ./crossdep.db or $CROSSDEP_DB), --json, --min-confidence C
 Scan flags:   --config crossdep.yaml, --graphify graph.json, --crg graph.db,
-              --observed edges.jsonl|metrics.prom, --mentions mentions.jsonl (each repeatable)
+              --observed edges.jsonl|metrics.prom, --mentions mentions.jsonl (each repeatable), --docs DIR
+Docs flags:   --out DIR, --budget BYTES (default 150000), --service NAME (repeatable), --force, --parallel N,
+              --graphify graph.json (ranks code files), --config crossdep.yaml
+Find flags:   --mode keyword|semantic|hybrid (default hybrid), --limit N (default 5)
+
+Model (stage 1): CROSSDEP_LLM=anthropic|bedrock|command, CROSSDEP_MODEL (required, no default),
+  ANTHROPIC_API_KEY or ANTHROPIC_BASE_URL for a gateway, AWS credentials for bedrock,
+  CROSSDEP_LLM_COMMAND for any other model (prompt on stdin, answer on stdout).
+Embeddings (optional, for meaning-based find): CROSSDEP_EMBED_URL + CROSSDEP_EMBED_MODEL
+  (+ CROSSDEP_EMBED_KEY) for an OpenAI-compatible /embeddings endpoint, or CROSSDEP_EMBED=hash
+  for an offline lexical embedder. Without one, find uses keyword search.
 `
 
 type multi []string
@@ -114,6 +131,17 @@ func run(args []string, out io.Writer) error {
 	fs.Var(&crg, "crg", "code-review-graph graph.db (repeatable)")
 	fs.Var(&observed, "observed", "runtime edges file (repeatable)")
 	fs.Var(&mentions, "mentions", "mentions JSONL (repeatable)")
+	docsDir := fs.String("docs", "", "structure docs folder")
+	outDir := fs.String("out", "", "output folder for structure docs")
+	budget := fs.Int("budget", 0, "bytes of file text read per service")
+	force := fs.Bool("force", false, "regenerate docs even when unchanged or edited")
+	parallel := fs.Int("parallel", 2, "services described at once")
+	limit := fs.Int("limit", 5, "services to return")
+	mode := fs.String("mode", "", "keyword, semantic or hybrid")
+	withCode := fs.Bool("code", false, "show code links")
+	var services, check multi
+	fs.Var(&services, "service", "only this service (repeatable)")
+	fs.Var(&check, "check", "repo root to check claims against (repeatable)")
 
 	switch cmd {
 	case "help", "-h", "--help":
@@ -128,11 +156,28 @@ func run(args []string, out io.Writer) error {
 	}
 	pos := fs.Args()
 
-	if cmd == "scan" {
+	in := inputs{config: *config, graphify: graphify, crg: crg, observed: observed, mentions: mentions, docs: *docsDir}
+	switch cmd {
+	case "scan":
 		if len(pos) == 0 {
 			return errors.New("scan needs at least one ROOT")
 		}
-		return scan(pos, *db, *config, graphify, crg, observed, mentions, *asJSON, out)
+		return scan(pos, *db, in, *asJSON, out)
+	case "docs":
+		if len(pos) == 0 || *outDir == "" {
+			return errors.New("docs needs ROOT... and --out DIR")
+		}
+		return docsCmd(pos, *outDir, in, docsOpts{budget: *budget, services: services, force: *force, parallel: *parallel}, *asJSON, out)
+	case "yaml":
+		if len(pos) != 1 {
+			return errors.New("yaml needs the docs folder written by `crossdep docs`")
+		}
+		return yamlCmd(pos[0], check, in, *asJSON, out)
+	case "ingest":
+		if *docsDir == "" {
+			return errors.New("ingest needs --docs DIR")
+		}
+		return ingestCmd(*db, *docsDir, *asJSON, out)
 	}
 	st, err := store.Open(*db)
 	if err != nil {
@@ -181,6 +226,9 @@ func run(args []string, out io.Writer) error {
 		if len(pos) != 2 {
 			return errors.New("edge needs FROM and TO")
 		}
+		if *withCode {
+			return edgeCode(st, pos[0], pos[1], *asJSON, out)
+		}
 		d, err := st.EdgeEvidence(pos[0], pos[1])
 		if err != nil {
 			return err
@@ -226,6 +274,16 @@ func run(args []string, out io.Writer) error {
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%.2f\n", strings.Join(e.Flags, ","), e.From, e.To, strings.Join(e.EdgeKinds, ","), strings.Join(e.EvidenceKinds, ","), e.Confidence)
 		}
 		return tw.Flush()
+	case "find":
+		if len(pos) == 0 {
+			return errors.New("find needs a QUERY")
+		}
+		return findCmd(st, strings.Join(pos, " "), *mode, *limit, *asJSON, out)
+	case "owner":
+		if len(pos) != 1 {
+			return errors.New("owner needs one FILE or code node id")
+		}
+		return ownerCmd(st, pos[0], *asJSON, out)
 	case "mcp":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
@@ -234,42 +292,26 @@ func run(args []string, out io.Writer) error {
 	return fmt.Errorf("unknown command %q\n\n%s", cmd, usage)
 }
 
-func scan(roots []string, dbPath, config string, graphify, crg, observed, mentions []string, asJSON bool, out io.Writer) error {
+func scan(roots []string, dbPath string, in inputs, asJSON bool, out io.Writer) error {
 	absDB, err := filepath.Abs(dbPath)
 	if err != nil {
 		return err
 	}
-	for _, r := range roots {
-		ar, err := filepath.Abs(r)
-		if err != nil {
-			return err
-		}
-		if strings.HasPrefix(absDB, ar+string(filepath.Separator)) {
-			return fmt.Errorf("database %s would be written inside scanned root %s; crossdep never writes into scanned repos, pass --db elsewhere", absDB, ar)
-		}
+	if err := outsideRoots(absDB, roots, "database"); err != nil {
+		return err
 	}
-	sc, err := scope.New(roots, config)
+	sc, err := scope.New(roots, in.config)
 	if err != nil {
 		return err
 	}
-	rs := readers.Default()
-	rs = append(rs, readers.Graphify{Files: graphify}, readers.CodeReviewGraph{Files: crg})
-	if len(observed) > 0 {
-		rs = append(rs, readers.Observed{Files: observed})
-	}
-	if len(mentions) > 0 {
-		rs = append(rs, readers.Mentions{Files: mentions})
-	}
 	ctx := context.Background()
-	batch := &model.Batch{}
-	var names []string
-	for _, r := range rs {
-		b, err := r.Read(ctx, sc)
-		if err != nil {
-			return fmt.Errorf("%s: %w", r.Name(), err)
-		}
-		batch.Merge(b)
-		names = append(names, r.Name())
+	batch, names, err := collect(ctx, sc, in, true)
+	if err != nil {
+		return err
+	}
+	var cache store.VectorCache
+	if in.docs != "" {
+		cache = store.LoadVectorCache(absDB) // reuse embeddings of unchanged passages
 	}
 	st, err := store.Create(absDB)
 	if err != nil {
@@ -280,11 +322,27 @@ func scan(roots []string, dbPath, config string, graphify, crg, observed, mentio
 	if err != nil {
 		return err
 	}
+	var ing *store.IngestSummary
+	if in.docs != "" {
+		emb, err := embed.FromEnv()
+		if err != nil {
+			return err
+		}
+		if ing, err = st.IngestDocs(ctx, in.docs, emb, cache); err != nil {
+			return err
+		}
+	}
 	if asJSON {
-		return printJSON(out, map[string]any{"db": absDB, "summary": sum, "secret_files_skipped": len(sc.Skipped)})
+		return printJSON(out, map[string]any{"db": absDB, "summary": sum, "docs": ing, "secret_files_skipped": len(sc.Skipped)})
 	}
 	fmt.Fprintf(out, "scanned %d root(s): %d services, %d nodes, %d evidence rows, %d edges (%d flagged)\n",
 		len(sc.Roots), sum.Services, sum.Nodes, sum.Evidence, sum.Edges, sum.Flagged)
+	if sum.CodeNodes > 0 || sum.CodeLinks > 0 {
+		fmt.Fprintf(out, "code graph: %d code nodes, %d links from service edges to code\n", sum.CodeNodes, sum.CodeLinks)
+	}
+	if ing != nil {
+		printIngest(out, ing)
+	}
 	if len(sc.Skipped) > 0 {
 		fmt.Fprintf(out, "skipped %d secret-looking file(s) unread\n", len(sc.Skipped))
 	}

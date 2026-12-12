@@ -173,7 +173,7 @@ func TestMCPTools(t *testing.T) {
 	}
 	defer cs.Close()
 	tools, err := cs.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 5 {
+	if err != nil || len(tools.Tools) != 8 {
 		t.Fatalf("tools: %v %v", err, tools)
 	}
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "get_dependents", Arguments: map[string]any{"service": "payments-svc", "depth": 2}})

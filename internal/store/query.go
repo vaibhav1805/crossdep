@@ -349,7 +349,7 @@ func (s *Store) EdgeEvidence(from, to string) (*EdgeDetail, error) {
 
 // flagOrder ranks flags by how much a reader should care.
 var flagOrder = map[string]int{"undeclared": 0, "possibly-dead": 1, "retiring-mentioned": 2, "no-known-producer": 3, "no-known-consumer": 4,
-	"ambiguous-alias": 5, "unresolved-target": 6, "mentioned-only": 7, "fuzzy-match": 8}
+	"ambiguous-alias": 5, "unresolved-target": 6, "model-only": 7, "mentioned-only": 8, "fuzzy-match": 9}
 
 // Conflicts returns flagged edges, most important first. flag filters to one flag.
 func (s *Store) Conflicts(flag string) ([]Edge, error) {

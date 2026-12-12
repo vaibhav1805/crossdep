@@ -14,7 +14,7 @@ import (
 )
 
 // SchemaVersion is bumped on any change to the tables below.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 const schema = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -71,6 +71,74 @@ CREATE TABLE IF NOT EXISTS edges (
   PRIMARY KEY (from_id, to_id)
 );
 CREATE INDEX IF NOT EXISTS idx_edges_to ON edges(to_id);
+
+-- Tier 2: code nodes from code graphs, and code tied to tier 1 edges.
+CREATE TABLE IF NOT EXISTS code_nodes (
+  id TEXT PRIMARY KEY,           -- <repo>:<graph id>
+  node_id TEXT REFERENCES nodes(id), -- owning service
+  repo TEXT NOT NULL,
+  label TEXT NOT NULL,
+  file TEXT NOT NULL,            -- relative to the repo root
+  line INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_code_nodes_file ON code_nodes(repo, file, line);
+CREATE INDEX IF NOT EXISTS idx_code_nodes_owner ON code_nodes(node_id);
+CREATE TABLE IF NOT EXISTS edge_code (
+  id INTEGER PRIMARY KEY,
+  from_id TEXT NOT NULL REFERENCES nodes(id),
+  to_id TEXT NOT NULL REFERENCES nodes(id),
+  role TEXT NOT NULL,            -- caller, handler or code-link
+  caller TEXT,                   -- code node id (may be absent from code_nodes)
+  callee TEXT,
+  repo TEXT,
+  file TEXT,
+  line INTEGER NOT NULL DEFAULT 0,
+  symbol TEXT,
+  reader TEXT NOT NULL,
+  detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_edge_code_pair ON edge_code(from_id, to_id);
+
+-- Structure docs, split into passages for keyword and meaning-based search.
+CREATE TABLE IF NOT EXISTS docs (
+  id INTEGER PRIMARY KEY,
+  path TEXT NOT NULL UNIQUE,     -- absolute path of the doc file
+  repo TEXT NOT NULL,
+  service TEXT NOT NULL,         -- service name as the doc gives it
+  node_id TEXT,                  -- the node it resolved to, when it did
+  content_hash TEXT NOT NULL,
+  generated_at TEXT,
+  ingested_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chunks (
+  id INTEGER PRIMARY KEY,
+  doc_id INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+  node_id TEXT,
+  heading TEXT NOT NULL,
+  text TEXT NOT NULL,
+  refs TEXT NOT NULL DEFAULT '[]', -- JSON ["file:lines", ...] cited in the passage
+  text_hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(heading, text, content='chunks', content_rowid='id', tokenize='porter unicode61');
+CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
+  INSERT INTO chunks_fts(rowid, heading, text) VALUES (new.id, new.heading, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
+  INSERT INTO chunks_fts(chunks_fts, rowid, heading, text) VALUES ('delete', old.id, old.heading, old.text);
+END;
+CREATE TABLE IF NOT EXISTS chunk_vectors (
+  chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+  model TEXT NOT NULL,           -- embedder name
+  dim INTEGER NOT NULL,
+  vec BLOB NOT NULL,             -- little-endian float32
+  PRIMARY KEY (chunk_id, model)
+);
+CREATE TABLE IF NOT EXISTS chunk_code (
+  chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+  code_id TEXT NOT NULL,
+  PRIMARY KEY (chunk_id, code_id)
+);
 `
 
 // Store wraps the database.
@@ -83,11 +151,9 @@ type Store struct {
 // It refuses to overwrite any file that is not a crossdep database.
 func Create(path string) (*Store, error) {
 	if _, err := os.Stat(path); err == nil {
-		old, err := Open(path)
-		if err != nil {
+		if !isCrossdepDB(path) {
 			return nil, fmt.Errorf("%s exists and is not a crossdep database; choose another --db", path)
 		}
-		old.Close()
 		for _, suf := range []string{"", "-wal", "-shm"} {
 			if err := os.Remove(path + suf); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return nil, err
@@ -113,12 +179,29 @@ func Create(path string) (*Store, error) {
 	return &Store{DB: db, Path: path}, nil
 }
 
+func isCrossdepDB(path string) bool {
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	var tool string
+	return db.QueryRow(`SELECT value FROM meta WHERE key='tool'`).Scan(&tool) == nil && tool == "crossdep"
+}
+
 // Open opens an existing database read-only.
-func Open(path string) (*Store, error) {
+func Open(path string) (*Store, error) { return open(path, "?mode=ro") }
+
+// OpenRW opens an existing database for updates, such as re-ingesting docs.
+func OpenRW(path string) (*Store, error) {
+	return open(path, "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+}
+
+func open(path, opts string) (*Store, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("no database at %s; run `crossdep scan` first", path)
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	db, err := sql.Open("sqlite", "file:"+path+opts)
 	if err != nil {
 		return nil, err
 	}

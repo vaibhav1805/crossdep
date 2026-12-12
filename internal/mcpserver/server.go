@@ -8,6 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/vaibhav1805/crossdep/internal/embed"
 	"github.com/vaibhav1805/crossdep/internal/store"
 )
 
@@ -28,6 +29,16 @@ type listArgs struct {
 
 type conflictArgs struct {
 	Flag string `json:"flag,omitempty" jsonschema:"only this flag, e.g. undeclared or possibly-dead"`
+}
+
+type findArgs struct {
+	Query string `json:"query" jsonschema:"what the service does or holds, in plain words, e.g. 'charges credit cards' or 'stores user sessions'"`
+	Mode  string `json:"mode,omitempty" jsonschema:"keyword, semantic or hybrid (default hybrid; falls back to keyword without an embedder)"`
+	Limit int    `json:"limit,omitempty" jsonschema:"services to return (default 5)"`
+}
+
+type ownerArgs struct {
+	Target string `json:"target" jsonschema:"a file path (repo/path or repo-relative) or a code node id from the code graph"`
 }
 
 func result(v any) (*mcp.CallToolResult, any, error) {
@@ -90,6 +101,37 @@ func New(st *store.Store, version string) *mcp.Server {
 				return failure(err)
 			}
 			return result(c)
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "find_services", Annotations: ro,
+		Description: "Find services by what they do, from their structure docs (summary, APIs, data stores, config, architecture): returns services ranked by match, each with the matching doc passages and the file:line evidence they cite."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, a findArgs) (*mcp.CallToolResult, any, error) {
+			emb, err := embed.FromEnv()
+			if err != nil {
+				return failure(err)
+			}
+			r, err := st.Find(ctx, a.Query, a.Mode, a.Limit, emb)
+			if err != nil {
+				return failure(err)
+			}
+			return result(r)
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "get_edge_code", Annotations: ro,
+		Description: "The code behind a service edge: the calling function in one service and the handler in the other (tier-2 code graph nodes with file and line), and the code-graph links that cross the two services."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, a edgeArgs) (*mcp.CallToolResult, any, error) {
+			fid, tid, links, err := st.EdgeCode(a.From, a.To)
+			if err != nil {
+				return failure(err)
+			}
+			return result(map[string]any{"from": fid, "to": tid, "code": links})
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "get_owner", Annotations: ro,
+		Description: "Which service owns a file or code node, the code nodes in that file, and doc passages that cite it."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, a ownerArgs) (*mcp.CallToolResult, any, error) {
+			o, err := st.Owner(a.Target)
+			if err != nil {
+				return failure(err)
+			}
+			return result(o)
 		})
 	return s
 }
